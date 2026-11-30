@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# Usage: opt-in-plan < <state JSON>
+#   {mode: "apply" | "check" | "opt-out", allow_public,
+#    repo: {private, actions_enabled, actions_allowed ("all", "selected" or
+#           "local_only"), has_checks (CLAUDE.md on the default branch has
+#           `## Checks`), topic (it carries sw-factory-target)},
+#    files: {stub, triage}: each "absent", "current" (the factory's template)
+#           or "outdated", on the default branch,
+#    pr: null or {number, current}: the open opt-in PR, current when its
+#        branch carries the templates (opt-out: the open opt-out PR, and
+#        current is ignored),
+#    labels: [{name, color, description}], secrets: [name], variables: [name],
+#    env: [name]: the secrets present in the owner's environment (never
+#         their values),
+#    app: "installed", "missing" or "unknown": the Claude GitHub App}
+#
+# Decides what `opt-in` does (docs/factory-design.md §12), printing one JSON
+# object per line, in the spec's order of steps:
+#   {kind: "ok" | "note", reason}          done already, or worth knowing
+#   {kind: "do", action, reason, ...}      a write, with what's not right:
+#     open-pr (+ files: ["stub", "triage"?]), label (+ name, color,
+#     description), set-secret (+ name), add-topic; for opt-out,
+#     remove-topic, open-opt-out-pr, delete-secret (+ name)
+#   {kind: "wait", reason}                 a PR to merge first, open already or
+#                                          just opened (apply and opt-out)
+#   {kind: "stop", reason}                 a refusal; nothing follows it
+#   {kind: "missing", reason}              --check only, in place of any of
+#                                          the three above; nothing stops it
+# A run converges: what's done is reported ok and not written again. The one
+# exception is a secret in the environment, which is set on every run, since
+# a secret's value can't be read back to compare.
+set -euo pipefail
+program="$(cat <<'JQ'
+  def stop($r): {kind: "stop", reason: $r};
+  def ok($r): {kind: "ok", reason: $r};
+
+  # Every refusal, so that --check names them all; apply stops at the first.
+  def preflight:
+    [ if .repo.has_checks | not then
+        stop("CLAUDE.md on the default branch has no `## Checks` section, so the factory has no commands to judge its work by. Add one on the default branch, then run again.")
+      else empty end,
+      if (.repo.private | not) and (.allow_public | not) then
+        stop("The repo is public: its Actions logs, PRs and review comments would be public too. Pass --allow-public to opt it in anyway.")
+      else empty end,
+      if .repo.actions_enabled | not then
+        stop("GitHub Actions is disabled on the repo. Enable it in Settings → Actions, then run again.")
+      elif .repo.actions_allowed == "local_only" then
+        stop("The repo allows only its own actions and workflows, so the stub cannot call the factory's. Allow actions from outside the repo in Settings → Actions, then run again.")
+      else empty end
+    ]
+    | if . == [] then ok("CLAUDE.md has `## Checks`, and Actions is enabled.") else .[] end;
+
+  def wait($r): {kind: "wait", reason: $r};
+  def do($action; $r): {kind: "do", action: $action, reason: $r};
+
+  def stub_pr:
+    if .files.stub == "current" and (.files.triage == "absent" or .files.triage == "current") then
+      ok("The stub" + (if .files.triage == "current" then " and the triage mapping are" else " is" end) + " current on the default branch.")
+    elif .pr != null and .pr.current then
+      wait("Merge PR #\(.pr.number) (\"Opt in to the factory\"), then run again.")
+    else
+      do("open-pr"; "The stub" + (if .files.triage == "absent" then "" else " or the triage mapping" end) + " on the default branch isn't the factory's current one.")
+      + {files: (["stub"] + (if .files.triage == "absent" then [] else ["triage"] end))},
+      # --check has already reported it missing; apply has a PR to merge.
+      if .mode == "check" then empty else wait("Merge the \"Opt in to the factory\" PR, then run again.") end
+    end;
+
+  # The colours and descriptions are the factory's, the same in every repo.
+  def factory_labels: [
+    {name: "agent:ready", color: "0e8a16", description: "Queued for the implementer"},
+    {name: "agent:in-progress", color: "fbca04", description: "An implementer run has claimed this ticket"},
+    {name: "agent:in-review", color: "1d76db", description: "PR open; waiting on automated review or the owner"},
+    {name: "agent:needs-human", color: "d93f0b", description: "Handed back: change the ticket, then re-add agent:ready"},
+    {name: "agent:failed", color: "b60205", description: "The run broke; re-add agent:ready to retry"}
+  ];
+
+  def labels:
+    (.labels | map({key: (.name | ascii_downcase), value: {color: (.color | ascii_downcase), description}})
+      | from_entries) as $have
+    | [factory_labels[] | select($have[.name] != {color, description})] as $todo
+    | if $todo == [] then ok("The five agent: labels are in place.")
+      else $todo[] | do("label"; "The \(.name) label is missing or differs from the factory's.") + .
+      end;
+
+  def secrets:
+    .env as $env | .secrets as $have
+    | if (.secrets + .variables) | index("ANTHROPIC_API_KEY") then
+        stop("ANTHROPIC_API_KEY exists on the repo as a secret or variable. It outranks the Claude token and would switch runs to API billing. Delete it, then run again.")
+      elif ($env | index("CLAUDE_CODE_OAUTH_TOKEN") | not) and ($have | index("CLAUDE_CODE_OAUTH_TOKEN") | not) then
+        stop("CLAUDE_CODE_OAUTH_TOKEN is not set on the repo. Export it (the shared token from `claude setup-token`), then run again.")
+      else
+        ("CLAUDE_CODE_OAUTH_TOKEN", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY") as $name
+        | if $env | index($name) then do("set-secret"; "Set \($name) from the environment.") + {name: $name}
+          elif $have | index($name) then ok("\($name) is set.")
+          else {kind: "note", reason: "\($name) is not set. It is optional: without the Langfuse keys the repo is not traced (§11)."}
+          end
+      end;
+
+  def app:
+    if .app == "installed" then ok("The official Claude GitHub App is installed on the repo.")
+    elif .app == "missing" then
+      stop("The official Claude GitHub App isn't installed on the repo. Add the repo to it at https://github.com/apps/claude/installations/new, then run again.")
+    elif .mode == "check" then
+      {kind: "note", reason: "Could not confirm that the official Claude GitHub App is installed on the repo (the API does not show it to a gh login)."}
+    else
+      stop("Could not confirm that the official Claude GitHub App is installed on the repo. Check https://github.com/apps/claude/installations/new, then run again from a terminal and answer the question.")
+    end;
+
+  def topic:
+    if .repo.topic then ok("The repo carries the sw-factory-target topic.")
+    elif .files.stub == "absent" then
+      wait("The sw-factory-target topic is added once the stub is on the default branch.")
+    else do("add-topic"; "The repo doesn't carry the sw-factory-target topic.")
+    end;
+
+  # --opt-out undoes the opt-in, except for the labels (tickets may carry them)
+  # and the App installation (the owner's, and the API can't change it).
+  def opt_out:
+    (if .repo.topic then do("remove-topic"; "The repo carries the sw-factory-target topic.")
+     else ok("The repo doesn't carry the sw-factory-target topic.") end),
+    # The secrets go only once the stub is off the default branch: until then
+    # its events still start runs, which would fail without the token.
+    (if .files.stub == "absent" then
+       ok("The stub isn't on the default branch."),
+       (.secrets[] | select(IN("CLAUDE_CODE_OAUTH_TOKEN", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"))
+        | do("delete-secret"; "\(.) is set on the repo.") + {name: .})
+     elif .pr != null then
+       wait("Merge PR #\(.pr.number) (\"Opt out of the factory\") to remove the stub, then run again to delete the secrets.")
+     else
+       do("open-opt-out-pr"; "The stub is on the default branch."),
+       wait("Merge the \"Opt out of the factory\" PR, then run again to delete the secrets.")
+     end),
+    {kind: "note", reason: "The agent: labels and the Claude GitHub App installation are left alone. Remove them by hand if you want them gone."};
+
+  # --check reads the repo only: the environment counts for nothing, and
+  # whatever apply would do, wait for or stop at is reported as missing.
+  if .mode == "opt-out" then opt_out
+  elif .mode == "check" then
+    .env = []
+    | [preflight, stub_pr, labels, secrets, app, topic]
+    | .[] | if .kind == "ok" or .kind == "note" then . else {kind: "missing", reason} end
+  else
+    [preflight, stub_pr, labels, secrets, app, topic]
+    | (map(.kind == "stop") | index(true)) as $stop
+    | (if $stop then .[:$stop + 1] else . end)
+    | .[]
+  end
+JQ
+)"
+jq -c "$program"

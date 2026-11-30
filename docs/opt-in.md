@@ -1,0 +1,63 @@
+# Opting a repo in to the factory
+
+A repo is **opted in** when the factory stub, `.github/workflows/factory.yml`, is on its default branch **and** it carries the `sw-factory-target` topic. `scripts/opt-in` gets it there. The design is in [§12 of the spec](factory-design.md#12-opting-a-target-repo-in).
+
+## What the repo must, should and may contain
+
+The factory never scaffolds any of these files. It reads them if they're there.
+
+| | File | Why |
+| --- | --- | --- |
+| **Must** | `CLAUDE.md` on the default branch, with a `## Checks` section | The commands the agent's work is judged by. `scripts/opt-in` refuses without it, and every implementer run checks for it first. |
+| **Should** | `CODING_STANDARDS.md` (or `CONTRIBUTING.md`) | Read by the implementer, and by review's Standards axis. |
+| **Should** | `GLOSSARY.md` | The domain vocabulary. The implementer may add entries for concepts it introduces. |
+| **Should** | `docs/adr/` | Decisions the implementer must respect. It records an ADR only when the decision is already in the ticket thread. |
+| May | `.github/actions/factory-setup` | A composite action that installs the toolchain and dependencies before the agent runs. |
+| May | A Claude Code `Stop` hook in `.claude/settings.json` | Enforces the checks inside a run. |
+| May | `docs/agents/triage-labels.md` | If it exists, the opt-in PR replaces it with the factory's mapping of the triage roles to `agent:` labels (`templates/triage-labels.md`). |
+
+`CLAUDE.md` holds what the agent needs to work: the checks, and how to take screenshots. Standards go in the standards file.
+
+## Opting in
+
+You need the `gh` CLI logged in as the owner, and the shared Claude token from `claude setup-token`:
+
+```bash
+export CLAUDE_CODE_OAUTH_TOKEN=…                         # required
+export LANGFUSE_PUBLIC_KEY=… LANGFUSE_SECRET_KEY=…      # optional: for Langfuse tracing (§11)
+scripts/opt-in <owner/repo>        # opens the "Opt in to the factory" PR
+# merge the PR
+scripts/opt-in <owner/repo>        # adds the topic: opted in
+```
+
+Each run does only what's missing and reports what's already done, so it's safe to run again. The one exception is the secrets in your environment: they are set again on every run, since a secret's value can't be read back to compare. In order, it:
+
+1. **Refuses** unless `CLAUDE.md` with `## Checks` is on the default branch.
+2. **Refuses** a public repo unless you pass `--allow-public`. A public repo's Actions logs, PRs and review comments are public too. It also refuses if Actions is disabled, or limited to the repo's own actions, since the stub calls the factory's workflows.
+3. Opens (or updates) the **"Opt in to the factory"** PR from `factory/opt-in`. It adds the stub (`templates/factory.yml`), plus the triage mapping if `docs/agents/triage-labels.md` exists. An outdated stub gets the same PR. A rerun resets the branch, so edits to it are lost.
+4. Creates or fixes the five `agent:` labels, with the factory's colours and descriptions.
+5. Sets the secrets that are in your environment. The values go to `gh secret set` on stdin, never to disk or the command line. It **stops** if `ANTHROPIC_API_KEY` exists on the repo as a secret or variable: that key outranks the Claude token and would switch runs to API billing. Delete it yourself; the script never does.
+6. Checks that the official **Claude GitHub App** is installed on the repo. GitHub's API doesn't show App installations to a `gh` login, so the script asks you. If the App isn't installed, add the repo at <https://github.com/apps/claude/installations/new> and run again. This is the only manual step.
+7. Adds the `sw-factory-target` topic once the stub is on the default branch.
+
+The repo's open backlog appears on the Projects board at the next sweep.
+
+The script doesn't touch branch protection, rulesets or required checks, and creates no other files.
+
+## Checking
+
+`scripts/opt-in --check <owner/repo>` changes nothing. It lists everything that isn't done and exits 1 if anything is. Secrets count only if they're set on the repo, not if they're in your environment. Since it can't ask, it reports the App as unconfirmed but doesn't fail on it.
+
+## Opting out
+
+`scripts/opt-in --opt-out <owner/repo>`:
+
+- removes the topic
+- opens an "Opt out of the factory" PR that deletes the stub
+- deletes the factory's secrets, once the stub is off the default branch (until then the stub's events still start runs, which need the token)
+
+It leaves the `agent:` labels (tickets may carry them) and the App installation alone, and says so. Like opting in, it takes two runs: run it, merge the PR, run it again.
+
+## Where the output goes
+
+The output names the repo. Keep it in your terminal: the factory repo is public.

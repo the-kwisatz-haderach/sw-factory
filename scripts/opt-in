@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+# Usage: opt-in [--allow-public] <owner/repo>   opts the repo in to the factory
+#        opt-in --check <owner/repo>            verifies only, changes nothing
+#        opt-in --opt-out <owner/repo>          undoes the opt-in
+#
+# Runs locally under the owner's `gh` login (docs/factory-design.md §12,
+# docs/opt-in.md) and converges: it reads the repo, `opt-in-plan` decides,
+# and this script makes only the writes the plan names. Run it, merge the
+# "Opt in to the factory" PR it opens, and run it again.
+#
+# The secrets come from the owner's environment (CLAUDE_CODE_OAUTH_TOKEN,
+# and LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY if set). Their values go to
+# `gh secret set` on stdin, from a shell builtin: never to disk or argv.
+#
+# The output names the repo and stays in the owner's terminal: never paste it
+# into the public factory repo.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+root="$(cd "$here/.." && pwd)"
+
+mode=apply allow_public=false repo=""
+for arg in "$@"; do
+  case "$arg" in
+    --check) mode=check ;;
+    --opt-out) mode=opt-out ;;
+    --allow-public) allow_public=true ;;
+    -*) echo "unknown option: $arg" >&2; exit 2 ;;
+    *) [ -z "$repo" ] || { echo "one repo at a time" >&2; exit 2; }; repo="$arg" ;;
+  esac
+done
+[[ "$repo" == */* ]] || { sed -n '2,4s/^# //p' "$0" >&2; exit 2; }
+
+STUB_PATH=.github/workflows/factory.yml
+TRIAGE_PATH=docs/agents/triage-labels.md
+STUB_TEMPLATE="$root/templates/factory.yml"
+TRIAGE_TEMPLATE="$root/templates/triage-labels.md"
+TOPIC=sw-factory-target
+SECRETS=(CLAUDE_CODE_OAUTH_TOKEN LANGFUSE_PUBLIC_KEY LANGFUSE_SECRET_KEY)
+if [ "$mode" = opt-out ]; then
+  BRANCH=factory/opt-out PR_TITLE="Opt out of the factory"
+else
+  BRANCH=factory/opt-in PR_TITLE="Opt in to the factory"
+fi
+
+tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+
+# fetch <ref> <path> <out>: writes the file at that ref to <out>. Exits 1 if
+# the file (or the ref) doesn't exist; any other error stops the script.
+fetch() {
+  if gh api -H "Accept: application/vnd.github.raw" "repos/$repo/contents/$2?ref=$1" > "$3" 2> "$tmp/err"; then
+    return 0
+  fi
+  grep -q 'HTTP 404' "$tmp/err" && return 1
+  cat "$tmp/err" >&2; exit 1
+}
+# file_state <ref> <path> <template>: absent, current or outdated.
+file_state() {
+  if ! fetch "$1" "$2" "$tmp/file"; then echo absent
+  elif cmp -s "$tmp/file" "$3"; then echo current
+  else echo outdated
+  fi
+}
+
+# --- Read the repo -----------------------------------------------------------
+echo "Reading ${repo}…"
+repo_json="$(gh api "repos/$repo")"
+default="$(jq -r .default_branch <<<"$repo_json")"
+private="$(jq .private <<<"$repo_json")"
+topic="$(jq --arg t "$TOPIC" '.topics | index($t) != null' <<<"$repo_json")"
+
+actions="$(gh api "repos/$repo/actions/permissions")"
+actions_enabled="$(jq .enabled <<<"$actions")"
+actions_allowed="$(jq -r '.allowed_actions // "all"' <<<"$actions")"
+
+has_checks=false
+if fetch "$default" CLAUDE.md "$tmp/CLAUDE.md" && "$here/implementer/checks-section" "$tmp/CLAUDE.md" > /dev/null; then
+  has_checks=true
+fi
+
+stub="$(file_state "$default" "$STUB_PATH" "$STUB_TEMPLATE")"
+triage="$(file_state "$default" "$TRIAGE_PATH" "$TRIAGE_TEMPLATE")"
+
+# The open PR from this mode's branch. An opt-in PR is current when its
+# branch carries the templates; the plan ignores it for an opt-out PR.
+pr=null
+number="$(gh pr list -R "$repo" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+if [ -n "$number" ]; then
+  current=true
+  if [ "$mode" != opt-out ]; then
+    [ "$(file_state "$BRANCH" "$STUB_PATH" "$STUB_TEMPLATE")" = current ] || current=false
+    if [ "$triage" != absent ] && [ "$(file_state "$BRANCH" "$TRIAGE_PATH" "$TRIAGE_TEMPLATE")" != current ]; then
+      current=false
+    fi
+  fi
+  pr="$(jq -n --argjson n "$number" --argjson c "$current" '{number: $n, current: $c}')"
+fi
+
+labels="$(gh label list -R "$repo" --limit 1000 --json name,color,description)"
+secrets="$(gh secret list -R "$repo" --json name --jq '[.[].name]')"
+variables="$(gh variable list -R "$repo" --json name --jq '[.[].name]')"
+env="$(for name in "${SECRETS[@]}"; do [ -z "${!name:-}" ] || echo "$name"; done | jq -R . | jq -s .)"
+
+# The Claude App. The installations API answers only a GitHub App's user
+# token, and a `gh` login gets a 403 (§13 item 11), so when it refuses, the
+# owner is asked; with no terminal to ask in, the answer is unknown.
+app=unknown
+if [ "$mode" != opt-out ]; then
+  if installs="$(gh api user/installations --paginate --jq '.installations[] | select(.app_slug == "claude")' 2>/dev/null)"; then
+    app=missing
+    while IFS= read -r install; do
+      [ -n "$install" ] || continue
+      if [ "$(jq -r .repository_selection <<<"$install")" = all ] \
+        || gh api "user/installations/$(jq -r .id <<<"$install")/repositories" --paginate \
+          --jq '.repositories[].full_name' | grep -qixF "$repo"; then
+        app=installed
+      fi
+    done < <(jq -c . <<<"$installs")
+  elif [ "$mode" = apply ] && [ -t 0 ]; then
+    echo "The API can't show a gh login the Claude GitHub App's installations."
+    echo "Check https://github.com/settings/installations (Claude → Configure)."
+    read -r -p "Is the Claude GitHub App installed on $repo? [y/N] " answer
+    case "$answer" in [yY]*) app=installed ;; *) app=missing ;; esac
+  fi
+fi
+
+state="$(jq -n \
+  --arg mode "$mode" --argjson allow_public "$allow_public" \
+  --argjson private "$private" --argjson actions_enabled "$actions_enabled" \
+  --arg actions_allowed "$actions_allowed" --argjson has_checks "$has_checks" \
+  --argjson topic "$topic" --arg stub "$stub" --arg triage "$triage" \
+  --argjson pr "$pr" --argjson labels "$labels" --argjson secrets "$secrets" \
+  --argjson variables "$variables" --argjson env "$env" --arg app "$app" \
+  '{mode: $mode, allow_public: $allow_public,
+    repo: {private: $private, actions_enabled: $actions_enabled, actions_allowed: $actions_allowed,
+           has_checks: $has_checks, topic: $topic},
+    files: {stub: $stub, triage: $triage}, pr: $pr, labels: $labels,
+    secrets: $secrets, variables: $variables, env: $env, app: $app}')"
+
+# --- Act ---------------------------------------------------------------------
+# reset_branch: points $BRANCH at the default branch's head, creating it if
+# it's missing. Whatever was on it is replaced.
+reset_branch() {
+  local sha; sha="$(gh api "repos/$repo/git/ref/heads/$default" --jq .object.sha)"
+  if gh api "repos/$repo/git/ref/heads/$BRANCH" > /dev/null 2>&1; then
+    gh api -X PATCH "repos/$repo/git/refs/heads/$BRANCH" -f sha="$sha" -F force=true > /dev/null
+  else
+    gh api -X POST "repos/$repo/git/refs" -f ref="refs/heads/$BRANCH" -f sha="$sha" > /dev/null
+  fi
+}
+# sha_on_branch <path>: the blob sha of the file on $BRANCH, or nothing.
+sha_on_branch() { gh api "repos/$repo/contents/$1?ref=$BRANCH" --jq .sha 2>/dev/null || true; }
+# put_file <path> <template>: commits the template to $BRANCH at <path>.
+put_file() {
+  local sha; sha="$(sha_on_branch "$1")"
+  gh api -X PUT "repos/$repo/contents/$1" -f branch="$BRANCH" \
+    -f message="Add the factory's $(basename "$1")" \
+    -f content="$(base64 < "$2" | tr -d '\n')" ${sha:+-f sha="$sha"} > /dev/null
+}
+delete_file() {
+  local sha; sha="$(sha_on_branch "$1")"
+  [ -n "$sha" ] || { echo "$1 isn't on $BRANCH: nothing to delete" >&2; exit 1; }
+  gh api -X DELETE "repos/$repo/contents/$1" -f branch="$BRANCH" \
+    -f message="Remove the factory stub" -f sha="$sha" > /dev/null
+}
+# open_pr <body>: opens the PR from $BRANCH unless one is open already.
+open_pr() {
+  if [ -n "$number" ]; then
+    echo "    updated PR #$number"
+  else
+    gh pr create -R "$repo" --head "$BRANCH" --base "$default" --title "$PR_TITLE" --body "$1" | sed 's/^/    /'
+  fi
+}
+
+opt_in_body="Adds the factory stub, \`$STUB_PATH\`, which forwards this repo's issue, PR, dispatch and nightly events to the factory's implementer and review workflows (https://github.com/the-kwisatz-haderach/sw-factory, \`docs/opt-in.md\`)."
+opt_out_body="Removes the factory stub, \`$STUB_PATH\`: no event in this repo starts a factory run once it's merged."
+
+act() { # <decision JSON>
+  local decision="$1"
+  case "$(jq -r .action <<<"$decision")" in
+    open-pr)
+      reset_branch
+      put_file "$STUB_PATH" "$STUB_TEMPLATE"
+      if jq -e '.files | index("triage")' <<<"$decision" > /dev/null; then
+        put_file "$TRIAGE_PATH" "$TRIAGE_TEMPLATE"
+        opt_in_body+=$'\n\n'"Also replaces \`$TRIAGE_PATH\` with the factory's mapping of the triage roles to its \`agent:\` labels."
+      fi
+      open_pr "$opt_in_body"$'\n\n'"Merge it, then run \`scripts/opt-in\` again to finish."
+      ;;
+    open-opt-out-pr)
+      reset_branch
+      delete_file "$STUB_PATH"
+      open_pr "$opt_out_body"
+      ;;
+    label)
+      gh label create "$(jq -r .name <<<"$decision")" -R "$repo" --force \
+        --color "$(jq -r .color <<<"$decision")" --description "$(jq -r .description <<<"$decision")" > /dev/null
+      ;;
+    set-secret)
+      local name; name="$(jq -r .name <<<"$decision")"
+      printf '%s' "${!name}" | gh secret set "$name" -R "$repo"
+      ;;
+    delete-secret) gh secret delete "$(jq -r .name <<<"$decision")" -R "$repo" ;;
+    add-topic) gh repo edit "$repo" --add-topic "$TOPIC" > /dev/null ;;
+    remove-topic) gh repo edit "$repo" --remove-topic "$TOPIC" > /dev/null ;;
+    *) echo "unknown action in $decision" >&2; exit 1 ;;
+  esac
+}
+
+decisions="$("$here/opt-in-plan" <<<"$state")"
+waiting=false missing=false
+# The decisions come in on fd 3, so a command in `act` that reads stdin can't
+# swallow them.
+while IFS= read -r -u 3 decision; do
+  [ -n "$decision" ] || continue
+  reason="$(jq -r .reason <<<"$decision")"
+  case "$(jq -r .kind <<<"$decision")" in
+    ok) echo "  ✓ $reason" ;;
+    note) echo "  · $reason" ;;
+    do) echo "  → $reason"; act "$decision"; echo "    fixed" ;;
+    wait) echo "  … $reason"; waiting=true ;;
+    missing) echo "  ✗ $reason"; missing=true ;;
+    stop) echo "  ✗ $reason" >&2; exit 1 ;;
+  esac
+done 3<<<"$decisions"
+
+case "$mode" in
+  check)
+    if $missing; then echo "$repo is not fully opted in."; exit 1; fi
+    echo "$repo is opted in." ;;
+  apply)
+    if $waiting; then echo "Not opted in yet: merge the PR, then run again."
+    else echo "$repo is opted in. Its open backlog appears on the board at the next sweep."; fi ;;
+  opt-out)
+    if $waiting; then echo "Not fully opted out: merge the PR."
+    else echo "$repo is opted out."; fi ;;
+esac
