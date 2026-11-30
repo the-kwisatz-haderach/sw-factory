@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Usage: review-history <ticket> <pr> <out-dir>
+# Fetches what scripts/review/rework-round counts rounds from: the ticket's
+# issue events to <out-dir>/events.json, and the statuses of every commit on
+# the PR, one array, to <out-dir>/statuses.json. Runs under GH_TOKEN and
+# GH_REPO. Fails if any of it can't be read, so no count is made from part.
+set -euo pipefail
+ticket="${1:?usage: review-history <ticket> <pr> <out-dir>}" pr="${2:?usage: review-history <ticket> <pr> <out-dir>}" out="${3:?usage: review-history <ticket> <pr> <out-dir>}"
+gh api --paginate --slurp "repos/$GH_REPO/issues/$ticket/events?per_page=100" \
+  | jq 'add // []' > "$out/events.json"
+gh api --paginate --slurp "repos/$GH_REPO/pulls/$pr/commits?per_page=100" \
+  | jq -r 'add // [] | .[].sha' > "$out/commits.txt"
+while read -r sha; do
+  gh api --paginate --slurp "repos/$GH_REPO/commits/$sha/statuses?per_page=100" \
+    | jq 'add // []' || exit 1
+done < "$out/commits.txt" | jq -s 'add // []' > "$out/statuses.json"

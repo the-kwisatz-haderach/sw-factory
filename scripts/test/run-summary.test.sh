@@ -131,4 +131,14 @@ expect_output "a review without a transcript lists its skills as unknown" \
 expect_status "an unknown task fails rather than reading as a review" 2 \
   "$run_summary" reveiw "$tmp/review.json" "$factory" "$sha" "$base"
 
+# --skills: one line per skill and nothing else, for the Langfuse trace.
+expect_output "--skills prints just each skill's version, one per line" "$(printf '%s\n' \
+  "\`diagnosing-bugs\`: factory (\`factory:diagnosing-bugs\` at 0123456, upstream mattpocock-skills 1.3.1)" \
+  "\`tdd\`: target repo override (\`.claude/skills/tdd/SKILL.md\`, blob ${override_blob:0:7})")" \
+  bash -c "cd '$target' && '$run_summary' --skills implementer '$tmp/skills.json' '$factory' '$sha' '$base' '$tmp/t-bug.json'"
+expect_output "--skills prints nothing when no skill ran" "" \
+  bash -c "cd '$target' && '$run_summary' --skills implementer '$tmp/bug.json' '$factory' '$sha' '$base' '$tmp/t-none.json'"
+expect_output "--skills prints nothing when the skills are unknown" "" \
+  bash -c "cd '$target' && '$run_summary' --skills review '$tmp/review.json' '$factory' '$sha' '$base'"
+
 finish

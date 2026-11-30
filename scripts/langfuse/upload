@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Usage: upload <execution-file> <attrs.json>
+# Sends one agent run to Langfuse as one trace, with its scores (scripts/
+# langfuse/payloads builds the requests; docs/factory-design.md §11), and
+# prints the job summary's Langfuse line: the units this run used, or why it
+# isn't traced. Best-effort: never fails, never retries. Without both keys it
+# sends nothing; a request Langfuse refuses loses its units; once Langfuse is
+# unreachable the rest is not sent.
+# Environment: LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY (the project's
+# keys), LANGFUSE_HOST (default https://cloud.langfuse.com, the EU region).
+set -euo pipefail
+file="${1:?usage: upload <execution-file> <attrs.json>}" attrs="${2:?usage: upload <execution-file> <attrs.json>}"
+here="$(cd "$(dirname "$0")" && pwd)"
+host="${LANGFUSE_HOST:-https://cloud.langfuse.com}"
+end_with() { echo "- **Langfuse:** $1"; exit 0; }
+
+if [ -z "${LANGFUSE_PUBLIC_KEY:-}" ] || [ -z "${LANGFUSE_SECRET_KEY:-}" ]; then
+  end_with 'not traced (no `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` secrets)'
+fi
+dir="$(mktemp -d)"; trap 'rm -rf "$dir"' EXIT
+status=0
+"$here/payloads" "$file" "$attrs" > "$dir/requests.ndjson" 2> "$dir/err" || status=$?
+case "$status" in
+  0) ;;
+  1) end_with "not traced (no transcript)" ;;
+  *) end_with "not traced (the trace could not be built)" ;;
+esac
+
+trace="$(head -n1 "$dir/requests.ndjson" | jq -r '.body.resourceSpans[0].scopeSpans[0].spans[0].traceId')"
+session="$(jq -r 'if (.ticket // "") != "" then "\(.repo)#\(.ticket)" else "" end' "$attrs")"
+# The keys go to curl through a config file, never its command line.
+printf 'user = "%s:%s"\n' "$LANGFUSE_PUBLIC_KEY" "$LANGFUSE_SECRET_KEY" > "$dir/auth"
+chmod 600 "$dir/auth"
+
+total=0 recorded=0 problems=() reachable=true
+while IFS= read -r request; do
+  path="$(jq -r .path <<< "$request")"
+  units="$(jq -r .units <<< "$request")"
+  total=$((total + units))
+  "$reachable" || continue
+  jq -c .body <<< "$request" > "$dir/body.json"
+  # Version 4 shows OTLP spans in the UI as they land (Langfuse's docs).
+  code="$(curl -sS --max-time 10 -K "$dir/auth" -o "$dir/response" -w '%{http_code}' \
+    -H 'Content-Type: application/json' -H 'x-langfuse-ingestion-version: 4' \
+    --data-binary "@$dir/body.json" "$host$path" 2> /dev/null)" || true
+  case "$code" in
+    2??)
+      # OTLP's partial success: the spans Langfuse turned down.
+      rejected=0
+      if [ "$path" = "/api/public/otel/v1/traces" ]; then
+        rejected="$(jq -r '.partialSuccess.rejectedSpans // 0 | tonumber? // 0' "$dir/response" 2> /dev/null || echo 0)"
+      fi
+      recorded=$((recorded + units - rejected))
+      [ "$rejected" -eq 0 ] || problems+=("$rejected spans rejected")
+      ;;
+    000|"")
+      reachable=false
+      problems+=("Langfuse unreachable")
+      ;;
+    *) problems+=("HTTP $code on $path") ;;
+  esac
+done < "$dir/requests.ndjson"
+
+where="trace \`$trace\`${session:+, session \`$session\`}"
+if [ "${#problems[@]}" -eq 0 ]; then
+  end_with "$recorded units ($where)"
+fi
+joined="$(printf '%s; ' "${problems[@]}")"
+end_with "$recorded of $total units recorded; ${joined%; } ($where)"

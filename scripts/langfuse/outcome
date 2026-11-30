@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Usage: outcome implementer <usage-limited> <job-status> <route>
+#        outcome review <usage-limited> <job-status> <outcome.json>
+# Prints how a run ended, as the Langfuse trace scores it (docs/factory-
+# design.md §11): `done`, `needs-human`, `failed` or `usage-limited`, and for
+# a review that ended `done`, its review verdict after a space. The same
+# reading as the job summary's: <usage-limited> is `true` for a run that hit
+# the usage limit, <job-status> is the job's status so far, <route> is the
+# implementer's checked outcome (empty if the run broke first), and a review
+# is `done` only with an outcome file the post job will accept.
+set -euo pipefail
+task="${1:-}" limited="${2:-}" status="${3:-}" read="${4:-}"
+here="$(cd "$(dirname "$0")" && pwd)"
+case "$task" in
+  implementer|review) ;;
+  *) echo "Unknown task '$task': implementer or review." >&2; exit 2 ;;
+esac
+if [ "$limited" = "true" ]; then echo "usage-limited"; exit 0; fi
+if [ "$status" != "success" ]; then echo "failed"; exit 0; fi
+if [ "$task" = "implementer" ]; then
+  case "$read" in
+    done) echo "done" ;;
+    needs-human|checks-changed) echo "needs-human" ;;
+    *) echo "failed" ;;
+  esac
+elif verdict="$("$here/../review/read-outcome" "$read" /dev/null 2> /dev/null)"; then
+  echo "done $verdict"
+else
+  echo "failed"
+fi

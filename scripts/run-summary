@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: run-summary <task> <outcome.json> <factory-dir> <factory-sha> <base-sha> [<execution-file>]
+# Usage: run-summary [--skills] <task> <outcome.json> <factory-dir> <factory-sha> <base-sha> [<execution-file>]
 # Run from the target repo. Prints the agent's part of a run's job summary
 # (docs/factory-design.md §11): which version of each skill ran and, for the
 # implementer <task>, the ticket class and the unrelated issues noticed, from
@@ -8,8 +8,12 @@
 # readable, flagging an implementer outcome file that lists others; otherwise
 # from that outcome file's own list, labelled as such. A missing outcome file,
 # or one that isn't a JSON object, still gets the transcript's skills;
-# read-outcome judges the file.
+# read-outcome judges the file. With --skills it prints only which version of
+# each skill ran, one per line, as the Langfuse trace records it (scripts/
+# langfuse/payloads), and nothing when no skill ran or they're unknown.
 set -euo pipefail
+skills_only=false
+if [ "${1:-}" = "--skills" ]; then skills_only=true; shift; fi
 task="$1" file="$2" factory="$3" sha="$4" base_sha="$5" execution="${6:-}"
 here="$(cd "$(dirname "$0")" && pwd)"
 case "$task" in
@@ -140,6 +144,12 @@ unrelated_issues() {
   fi
 }
 
+if "$skills_only"; then
+  if [ "$source" != "none" ] && [ -n "$called" ]; then
+    while IFS= read -r name; do describe "$name" | sed 's/^  - //'; done <<< "$called"
+  fi
+  exit 0
+fi
 [ -z "$outcome" ] || ticket_class
 skills_run
 [ -z "$outcome" ] || unrelated_issues

@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# Usage: payloads <execution-file> <attrs.json>
+# Turns one agent run into the Langfuse requests that record it as one trace
+# (docs/factory-design.md §11), printed one per line as
+# {"path": <API path>, "units": <billable units>, "body": <JSON body>}:
+# - OTLP/JSON trace exports to /api/public/otel/v1/traces: a root span for
+#   the run, a generation per turn (one API message, however many chunks the
+#   SDK streamed it in) and a tool span per tool call, a sub-agent's turns
+#   nested under the call that started it. Content is in full, but any one
+#   field is cut at 400,000 characters, and the spans are split across
+#   requests of at most 4 MB (Langfuse takes 5 MB).
+# - one score per request to /api/public/scores: the outcome and, for a
+#   review, the review verdict.
+# A unit is a trace, an observation or a score (Langfuse's billing).
+# <execution-file> is claude-code-action's: a JSON array of SDK messages.
+# <attrs.json>: {repo, task, ticket, pr, run_id, run_attempt, run_url, round,
+# skills: [lines], outcome, verdict}, all strings bar skills; empty for
+# unknown. The trace id is the run id and attempt in hex, so a re-upload
+# overwrites rather than duplicates.
+# Exits 1 when the transcript is missing or holds no turn, 2 on attributes
+# the workflow should never pass.
+set -euo pipefail
+file="${1:?usage: payloads <execution-file> <attrs.json>}" attrs="${2:?usage: payloads <execution-file> <attrs.json>}"
+
+refuse() { echo "$1" >&2; exit 2; }
+get() { jq -r --arg k "$1" '.[$k] // "" | tostring' "$attrs"; }
+case "$(get task)" in implementer|review) ;; *) refuse "Unknown task '$(get task)'." ;; esac
+case "$(get outcome)" in done|needs-human|failed|usage-limited) ;; *) refuse "Unknown outcome '$(get outcome)'." ;; esac
+case "$(get verdict)" in ""|pass|fail) ;; *) refuse "Unknown review verdict '$(get verdict)'." ;; esac
+[[ "$(get run_id)" =~ ^[1-9][0-9]{0,15}$ ]] || refuse "Run id '$(get run_id)' is not a run id."
+[[ "$(get run_attempt)" =~ ^[1-9][0-9]{0,8}$ ]] || refuse "Run attempt '$(get run_attempt)' is not an attempt."
+
+[ -f "$file" ] && jq -e 'type == "array"' "$file" > /dev/null 2>&1 \
+  || { echo "No transcript: $file" >&2; exit 1; }
+jq -e 'any(.[]; type == "object" and .type == "assistant" and (.timestamp | type) == "string")' "$file" > /dev/null \
+  || { echo "No turns in the transcript: $file" >&2; exit 1; }
+
+jq -c --slurpfile attrs "$attrs" '
+  def hexpad($w): . as $n
+    | [range($w - 1; -1; -1) as $i | (($n / pow(16; $i)) | floor) % 16 | "0123456789abcdef"[.:. + 1]]
+    | join("");
+  # An ISO timestamp as Unix nanoseconds, a string: too big for a number.
+  def nanos: if type == "string" then [capture("^(?<s>[0-9T:-]+)(\\.(?<f>[0-9]+))?Z$")] | first else null end
+    | if . == null then null
+      else ((.s + "Z") | fromdateiso8601 | tostring) + ((.f // "") + "000000000")[0:9] end;
+  def cap: if length > 400000 then .[0:400000] + "… [cut by the factory: \(length) characters in all]" else . end;
+  def text: if type == "string" then . else tojson end | cap;
+  # A tool result is a string or a list of blocks; text blocks read as text.
+  def result_text:
+    if type == "array" and length > 0 and all(.[]; type == "object" and .type == "text")
+    then map(.text) | join("\n") else . end;
+  def attr($k; $v): {key: $k, value: {stringValue: $v}};
+  def type_attr($t): attr("langfuse.observation.type"; $t);
+
+  $attrs[0] as $a
+  | (($a.run_id | tonumber | hexpad(24)) + ($a.run_attempt | tonumber | hexpad(8))) as $trace
+  | [to_entries[] | select(.value | type == "object") | .value + {i: .key, t: (.value.timestamp | nanos)}] as $m
+  | [$m[] | select(.type == "assistant" and (.message.id | type) == "string" and .t != null)] as $chunks
+
+  # Span ids in order of appearance: a turn at its first chunk, each call at its own.
+  | (reduce $chunks[] as $c (["root"];
+        (if any(.[]; . == "g:" + $c.message.id) then . else . + ["g:" + $c.message.id] end)
+        + [$c.message.content[]? | objects | select(.type == "tool_use") | "t:" + .id])
+     | to_entries | map({key: .value, value: (.key + 1 | hexpad(16))}) | from_entries) as $ids
+
+  | ($chunks | group_by(.message.id) | map(sort_by(.i)
+      | {mid: .[0].message.id, thread: (.[0].parent_tool_use_id // ""),
+         first: .[0].i, start: .[0].t, end: .[-1].t, model: .[-1].message.model,
+         usage: (.[-1].message.usage // {}), stop: .[-1].message.stop_reason,
+         content: [.[].message.content[]?]})
+      | sort_by(.first)) as $turns
+  | ([$m[] | select(.type == "user") | .t as $t | .message.content[]? | objects
+      | select(.type == "tool_result") | {key: .tool_use_id, value: {content, is_error, t: $t}}]
+     | from_entries) as $results
+  | ($m | map(.t // empty)) as $times
+
+  | ($a.ticket // "") as $ticket
+  | (if $a.task == "review" then "review PR #\($a.pr)" else "implementer #\($ticket)" end) as $name
+  | ([$m[] | select(.type == "result")] | last) as $result
+  | [ $a | {repo, task, ticket, pr, run_id, run_url, rework_round: .round, outcome, verdict,
+              skills: ((.skills // []) | join("\n"))}
+      | to_entries[] | select((.value // "") != "")
+      | attr("langfuse.trace.metadata.\(.key)"; .value | tostring) ] as $meta
+
+  | { traceId: $trace, spanId: $ids.root, name: $name, kind: 1,
+      startTimeUnixNano: ($times | min), endTimeUnixNano: ($times | max),
+      attributes: ([
+        type_attr("agent"),
+        attr("langfuse.trace.name"; $name),
+        {key: "langfuse.trace.tags", value: {arrayValue: {values: [{stringValue: $a.task}]}}}
+      ]
+      + (if $ticket != "" then [attr("langfuse.session.id"; "\($a.repo)#\($ticket)")] else [] end)
+      + $meta
+      + (if $result == null then [attr("langfuse.observation.metadata.result"; "none: the run ended without one")]
+         else [attr("langfuse.observation.output"; ($result.result // "") | text),
+               attr("langfuse.observation.metadata.result"; $result.subtype // "unknown"),
+               attr("langfuse.observation.metadata.num_turns"; $result.num_turns // 0 | tostring),
+               attr("langfuse.observation.metadata.total_cost_usd"; $result.total_cost_usd // 0 | tostring)] end)) } as $root
+
+  | [ $turns[] as $turn
+      | ([$turns[] | select(.thread == $turn.thread and .first < $turn.first) | .first] | max // -1) as $prev
+      | [$m[] | select(.type == "user" and (.parent_tool_use_id // "") == $turn.thread
+                       and .i > $prev and .i < $turn.first)] as $read
+      | { traceId: $trace, spanId: $ids["g:" + $turn.mid],
+          parentSpanId: (if $turn.thread == "" then $ids.root else $ids["t:" + $turn.thread] // $ids.root end),
+          name: "assistant", kind: 1,
+          startTimeUnixNano: ([$read[].t // empty] | max // $turn.start), endTimeUnixNano: $turn.end,
+          attributes: ([
+            type_attr("generation"),
+            attr("langfuse.observation.output"; $turn.content | text),
+            attr("langfuse.observation.usage_details";
+              $turn.usage | {input: .input_tokens, output: .output_tokens,
+                             cache_read_input_tokens, cache_creation_input_tokens}
+              | with_entries(select(.value != null)) | tojson)]
+            + (if $turn.model then [attr("langfuse.observation.model.name"; $turn.model)] else [] end)
+            + (if $turn.stop then [attr("langfuse.observation.metadata.stop_reason"; $turn.stop)] else [] end)
+            + (if $read == [] then []
+               else [attr("langfuse.observation.input";
+                       [$read[].message.content | if type == "array" then .[] else {type: "text", text: tostring} end] | text)] end)) }
+    ] as $generations
+
+  | [ $chunks[] as $c | $c.message.content[]? | objects | select(.type == "tool_use")
+      | $results[.id] as $r
+      | { traceId: $trace, spanId: $ids["t:" + .id], parentSpanId: $ids["g:" + $c.message.id],
+          name: (if .name == "Skill" then "Skill \(.input.skill // "")" else .name end), kind: 1,
+          startTimeUnixNano: $c.t, endTimeUnixNano: ($r.t // $c.t),
+          attributes: ([type_attr("tool"), attr("langfuse.observation.input"; .input | text)]
+            + if $r == null then
+                [attr("langfuse.observation.level"; "WARNING"),
+                 attr("langfuse.observation.status_message"; "no result: the run ended first")]
+              else [attr("langfuse.observation.output"; $r.content | result_text | text)]
+                + if $r.is_error == true then [attr("langfuse.observation.level"; "ERROR")] else [] end
+              end) }
+      + if $r.is_error == true then {status: {code: 2}} else {} end
+    ] as $tools
+
+  # Greedy packing: each request at most 4 MB with its envelope.
+  | (reduce ([$root] + $generations + $tools)[] as $s ([];
+       ($s | tojson | utf8bytelength) as $size
+       | if length > 0 and .[-1].size + $size <= 3990000
+         then .[-1].spans += [$s] | .[-1].size += $size
+         else . + [{spans: [$s], size: $size}] end)) as $requests
+
+  | ($requests | to_entries[]
+      | {path: "/api/public/otel/v1/traces",
+         units: ((.value.spans | length) + (if .key == 0 then 1 else 0 end)),
+         body: {resourceSpans: [{
+           resource: {attributes: [attr("service.name"; "sw-factory")]},
+           scopeSpans: [{scope: {name: "sw-factory"}, spans: .value.spans}]}]}}),
+    ( [{name: "outcome", value: $a.outcome, key: "outcome"}]
+      + (if $a.task == "review" and ($a.verdict // "") != "" then [{name: "review verdict", value: $a.verdict, key: "verdict"}] else [] end)
+      | .[]
+      | {path: "/api/public/scores", units: 1,
+         body: {id: "\($trace)-\(.key)", traceId: $trace, name, value, dataType: "CATEGORICAL"}})
+' "$file"
