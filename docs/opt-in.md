@@ -58,6 +58,19 @@ The script doesn't touch branch protection, rulesets or required checks, and cre
 
 It leaves the `agent:` labels (tickets may carry them) and the App installation alone, and says so. Like opting in, it takes two runs: run it, merge the PR, run it again.
 
+## Rotating the credentials
+
+The Claude token and the board PAT expire on one shared date, the factory repo's `CREDENTIALS_EXPIRE_ON` variable. A monthly workflow opens a "Rotate credentials" issue at least 30 days ahead. To rotate:
+
+```bash
+claude setup-token                                       # the new token
+export CLAUDE_CODE_OAUTH_TOKEN=… BOARD_PAT=…             # both required
+export LANGFUSE_PUBLIC_KEY=… LANGFUSE_SECRET_KEY=…      # optional
+scripts/rotate-credentials <new expiry YYYY-MM-DD>
+```
+
+It runs `scripts/opt-in --rotate` on every `sw-factory-target` repo, which sets only the secrets. Then it sets the PAT on the factory repo, and finally the new expiry date. If a repo fails, the date stays as it was, so the reminder stays due: fix the repo and run the script again.
+
 ## Where the output goes
 
 The output names the repo. Keep it in your terminal: the factory repo is public.

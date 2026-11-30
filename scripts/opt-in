@@ -2,11 +2,14 @@
 # Usage: opt-in [--allow-public] <owner/repo>   opts the repo in to the factory
 #        opt-in --check <owner/repo>            verifies only, changes nothing
 #        opt-in --opt-out <owner/repo>          undoes the opt-in
+#        opt-in --rotate <owner/repo>           sets the secrets only, from
+#                                               the environment
 #
 # Runs locally under the owner's `gh` login (docs/factory-design.md §12,
 # docs/opt-in.md) and converges: it reads the repo, `opt-in-plan` decides,
 # and this script makes only the writes the plan names. Run it, merge the
-# "Opt in to the factory" PR it opens, and run it again.
+# "Opt in to the factory" PR it opens, and run it again. --rotate is how
+# scripts/rotate-credentials sets a new Claude token on each target repo.
 #
 # The secrets come from the owner's environment (CLAUDE_CODE_OAUTH_TOKEN,
 # and LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY if set). Their values go to
@@ -23,12 +26,13 @@ for arg in "$@"; do
   case "$arg" in
     --check) mode=check ;;
     --opt-out) mode=opt-out ;;
+    --rotate) mode=rotate ;;
     --allow-public) allow_public=true ;;
     -*) echo "unknown option: $arg" >&2; exit 2 ;;
     *) [ -z "$repo" ] || { echo "one repo at a time" >&2; exit 2; }; repo="$arg" ;;
   esac
 done
-[[ "$repo" == */* ]] || { sed -n '2,4s/^# //p' "$0" >&2; exit 2; }
+[[ "$repo" == */* ]] || { sed -n '2,6s/^# //p' "$0" >&2; exit 2; }
 
 STUB_PATH=.github/workflows/factory.yml
 TRIAGE_PATH=docs/agents/triage-labels.md
@@ -68,43 +72,47 @@ default="$(jq -r .default_branch <<<"$repo_json")"
 private="$(jq .private <<<"$repo_json")"
 topic="$(jq --arg t "$TOPIC" '.topics | index($t) != null' <<<"$repo_json")"
 
-actions="$(gh api "repos/$repo/actions/permissions")"
-actions_enabled="$(jq .enabled <<<"$actions")"
-actions_allowed="$(jq -r '.allowed_actions // "all"' <<<"$actions")"
+# --rotate decides only the secrets, so it reads nothing else: a read it
+# doesn't need could only fail it. The defaults are never looked at.
+actions_enabled=true actions_allowed=all has_checks=false stub=absent triage=absent pr=null number="" labels="[]"
+if [ "$mode" != rotate ]; then
+  actions="$(gh api "repos/$repo/actions/permissions")"
+  actions_enabled="$(jq .enabled <<<"$actions")"
+  actions_allowed="$(jq -r '.allowed_actions // "all"' <<<"$actions")"
 
-has_checks=false
-if fetch "$default" CLAUDE.md "$tmp/CLAUDE.md" && "$here/implementer/checks-section" "$tmp/CLAUDE.md" > /dev/null; then
-  has_checks=true
-fi
-
-stub="$(file_state "$default" "$STUB_PATH" "$STUB_TEMPLATE")"
-triage="$(file_state "$default" "$TRIAGE_PATH" "$TRIAGE_TEMPLATE")"
-
-# The open PR from this mode's branch. An opt-in PR is current when its
-# branch carries the templates; the plan ignores it for an opt-out PR.
-pr=null
-number="$(gh pr list -R "$repo" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
-if [ -n "$number" ]; then
-  current=true
-  if [ "$mode" != opt-out ]; then
-    [ "$(file_state "$BRANCH" "$STUB_PATH" "$STUB_TEMPLATE")" = current ] || current=false
-    if [ "$triage" != absent ] && [ "$(file_state "$BRANCH" "$TRIAGE_PATH" "$TRIAGE_TEMPLATE")" != current ]; then
-      current=false
-    fi
+  if fetch "$default" CLAUDE.md "$tmp/CLAUDE.md" && "$here/implementer/checks-section" "$tmp/CLAUDE.md" > /dev/null; then
+    has_checks=true
   fi
-  pr="$(jq -n --argjson n "$number" --argjson c "$current" '{number: $n, current: $c}')"
-fi
 
-labels="$(gh label list -R "$repo" --limit 1000 --json name,color,description)"
+  stub="$(file_state "$default" "$STUB_PATH" "$STUB_TEMPLATE")"
+  triage="$(file_state "$default" "$TRIAGE_PATH" "$TRIAGE_TEMPLATE")"
+
+  # The open PR from this mode's branch. An opt-in PR is current when its
+  # branch carries the templates; the plan ignores it for an opt-out PR.
+  number="$(gh pr list -R "$repo" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+  if [ -n "$number" ]; then
+    current=true
+    if [ "$mode" != opt-out ]; then
+      [ "$(file_state "$BRANCH" "$STUB_PATH" "$STUB_TEMPLATE")" = current ] || current=false
+      if [ "$triage" != absent ] && [ "$(file_state "$BRANCH" "$TRIAGE_PATH" "$TRIAGE_TEMPLATE")" != current ]; then
+        current=false
+      fi
+    fi
+    pr="$(jq -n --argjson n "$number" --argjson c "$current" '{number: $n, current: $c}')"
+  fi
+
+  labels="$(gh label list -R "$repo" --limit 1000 --json name,color,description)"
+fi
 secrets="$(gh secret list -R "$repo" --json name --jq '[.[].name]')"
 variables="$(gh variable list -R "$repo" --json name --jq '[.[].name]')"
 env="$(for name in "${SECRETS[@]}"; do [ -z "${!name:-}" ] || echo "$name"; done | jq -R . | jq -s .)"
 
 # The Claude App. The installations API answers only a GitHub App's user
 # token, and a `gh` login gets a 403 (§13 item 11), so when it refuses, the
-# owner is asked; with no terminal to ask in, the answer is unknown.
+# owner is asked; with no terminal to ask in, the answer is unknown. Opting
+# out and rotating don't need it.
 app=unknown
-if [ "$mode" != opt-out ]; then
+if [ "$mode" = apply ] || [ "$mode" = check ]; then
   if installs="$(gh api user/installations --paginate --jq '.installations[] | select(.app_slug == "claude")' 2>/dev/null)"; then
     app=missing
     while IFS= read -r install; do
@@ -233,4 +241,5 @@ case "$mode" in
   opt-out)
     if $waiting; then echo "Not fully opted out: merge the PR."
     else echo "$repo is opted out."; fi ;;
+  rotate) echo "$repo has the new secrets." ;;
 esac

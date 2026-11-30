@@ -1,0 +1,54 @@
+# The rotation reminder (docs/factory-design.md §4 Rotation, §9): a
+# bookkeeping job, not a task. No agent runs here. The Claude token and the
+# board PAT share one expiry date, the CREDENTIALS_EXPIRE_ON variable, and this
+# opens a "Rotate credentials" issue in time to replace them, before runs
+# start failing with `authentication_failed`.
+#
+# It needs only GITHUB_TOKEN, to open an issue in this repo. The repo is
+# public, so it logs counts only.
+name: rotation reminder
+
+on:
+  schedule:
+    # Monthly, off the top of the hour. `scripts/rotation/reminder` opens the
+    # issue on the first run with 60 or fewer days left, so at least 30 remain.
+    - cron: "41 7 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rotation-reminder
+  cancel-in-progress: false
+
+jobs:
+  remind:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/rotation
+
+      - name: Open the reminder if it's due
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPIRY: ${{ vars.CREDENTIALS_EXPIRE_ON }}
+        run: |
+          # Every open issue's title, so the script can see one is open
+          # already and not open a second.
+          titles="$(gh issue list -R "$GITHUB_REPOSITORY" --state open --limit 1000 --json title --jq '[.[].title]')"
+          decision="$(scripts/rotation/reminder "$EXPIRY" "$(date -u +%F)" <<<"$titles")"
+          reason="$(jq -r .reason <<<"$decision")"
+          echo "$reason"
+          if [ "$(jq -r .action <<<"$decision")" = open ]; then
+            jq -r .body <<<"$decision" > "$RUNNER_TEMP/body.md"
+            gh issue create -R "$GITHUB_REPOSITORY" --title "$(jq -r .title <<<"$decision")" --body-file "$RUNNER_TEMP/body.md" > /dev/null
+            echo "Opened the reminder." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "$reason" >> "$GITHUB_STEP_SUMMARY"

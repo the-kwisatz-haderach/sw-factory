@@ -141,4 +141,18 @@ wait" decide '.mode = "opt-out" | .repo.has_checks = false | .repo.private = fal
 expect_output "opt-out: says it left the labels and the App alone" \
   "The agent: labels and the Claude GitHub App installation are left alone. Remove them by hand if you want them gone." \
   reason '.mode = "opt-out" | .repo.topic = false | .files.stub = "absent" | .secrets = []' note
+
+# --rotate: only the secrets, for scripts/rotate-credentials (§4 Rotation).
+expect_output "rotate: sets the token from the environment, and touches nothing else" "do set-secret CLAUDE_CODE_OAUTH_TOKEN" \
+  decide '.mode = "rotate" | .env = ["CLAUDE_CODE_OAUTH_TOKEN"] | .files.stub = "outdated" | .labels = [] | .repo.topic = false | .app = "unknown" | .repo.has_checks = false'
+expect_output "rotate: no token in the environment stops, though the repo has the old one" "stop" \
+  decide '.mode = "rotate"'
+expect_output "rotate: the stop asks for the new token" "CLAUDE_CODE_OAUTH_TOKEN is not in the environment. Export the new token from \`claude setup-token\`, then run again." \
+  reason '.mode = "rotate"' stop
+expect_output "rotate: the Langfuse keys in the environment are set too" "do set-secret CLAUDE_CODE_OAUTH_TOKEN
+do set-secret LANGFUSE_PUBLIC_KEY
+do set-secret LANGFUSE_SECRET_KEY" \
+  decide '.mode = "rotate" | .env = ["CLAUDE_CODE_OAUTH_TOKEN", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY"]'
+expect_output "rotate: an ANTHROPIC_API_KEY still stops it" "stop" \
+  decide '.mode = "rotate" | .env = ["CLAUDE_CODE_OAUTH_TOKEN"] | .variables = ["ANTHROPIC_API_KEY"]'
 finish

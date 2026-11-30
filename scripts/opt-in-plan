@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: opt-in-plan < <state JSON>
-#   {mode: "apply" | "check" | "opt-out", allow_public,
+#   {mode: "apply" | "check" | "opt-out" | "rotate", allow_public,
 #    repo: {private, actions_enabled, actions_allowed ("all", "selected" or
 #           "local_only"), has_checks (CLAUDE.md on the default branch has
 #           `## Checks`), topic (it carries sw-factory-target)},
@@ -26,6 +26,8 @@
 #   {kind: "stop", reason}                 a refusal; nothing follows it
 #   {kind: "missing", reason}              --check only, in place of any of
 #                                          the three above; nothing stops it
+# --rotate (scripts/rotate-credentials) decides only the secrets, and stops
+# unless the new Claude token is in the environment.
 # A run converges: what's done is reported ok and not written again. The one
 # exception is a secret in the environment, which is set on every run, since
 # a secret's value can't be read back to compare.
@@ -86,6 +88,9 @@ program="$(cat <<'JQ'
     .env as $env | .secrets as $have
     | if (.secrets + .variables) | index("ANTHROPIC_API_KEY") then
         stop("ANTHROPIC_API_KEY exists on the repo as a secret or variable. It outranks the Claude token and would switch runs to API billing. Delete it, then run again.")
+      # Rotation replaces the token, so the one on the repo doesn't count.
+      elif .mode == "rotate" and ($env | index("CLAUDE_CODE_OAUTH_TOKEN") | not) then
+        stop("CLAUDE_CODE_OAUTH_TOKEN is not in the environment. Export the new token from `claude setup-token`, then run again.")
       elif ($env | index("CLAUDE_CODE_OAUTH_TOKEN") | not) and ($have | index("CLAUDE_CODE_OAUTH_TOKEN") | not) then
         stop("CLAUDE_CODE_OAUTH_TOKEN is not set on the repo. Export it (the shared token from `claude setup-token`), then run again.")
       else
@@ -135,6 +140,7 @@ program="$(cat <<'JQ'
   # --check reads the repo only: the environment counts for nothing, and
   # whatever apply would do, wait for or stop at is reported as missing.
   if .mode == "opt-out" then opt_out
+  elif .mode == "rotate" then secrets
   elif .mode == "check" then
     .env = []
     | [preflight, stub_pr, labels, secrets, app, topic]

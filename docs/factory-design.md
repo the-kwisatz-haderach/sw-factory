@@ -118,7 +118,7 @@ target repo (private)                              factory repo (public)
 │ .github/workflows/factory.yml     │  workflow_   │ .github/workflows/implementer.yml     │
 │   (stub; forwards only)           │──call @main─▶│ .github/workflows/review.yml          │
 │ CLAUDE.md  (## Checks)            │              │ plugin `factory` (skills/, system.md) │
-│ secrets: CLAUDE_CODE_OAUTH_TOKEN, │              │ scripts/opt-in, rotation script,      │
+│ secrets: CLAUDE_CODE_OAUTH_TOKEN, │              │ scripts/opt-in, rotate-credentials,   │
 │          LANGFUSE_* (optional)    │              │   Langfuse upload script              │
 │ labels: agent:*                   │              │ board sweep + rotation reminder (cron)│
 │ topic: sw-factory-target          │              │ docs/opt-in.md                        │
@@ -141,9 +141,9 @@ target repo (private)                              factory repo (public)
 | plugin root: `.claude-plugin/`, `skills/`, `system.md` | The `factory` Claude Code plugin ([§6](#6-task-instructions)) |
 | Langfuse upload script | Turns the action's `execution_file` into one trace ([§11](#11-observability)) |
 | `scripts/opt-in` | Converging opt-in, `--check` and `--opt-out` ([§12](#12-opting-a-target-repo-in)) |
-| rotation script | Sets new secrets across every opted-in repo; shares code with `scripts/opt-in` |
+| `scripts/rotate-credentials` | Sets new secrets across every opted-in repo through `scripts/opt-in --rotate` ([§4](#4-identity-and-secrets)) |
 | `.github/workflows/board-sweep.yml`, `scripts/board/` | Board sweep (cron): syncs the Projects board from target-repo labels ([§9](#9-bookkeeping-jobs)) |
-| rotation reminder workflow (monthly cron) | Opens a "rotate credentials" issue ([§4](#4-identity-and-secrets)) |
+| `.github/workflows/rotation-reminder.yml`, `scripts/rotation/` | Rotation reminder (monthly cron): opens a "Rotate credentials" issue ([§4](#4-identity-and-secrets)) |
 | `docs/opt-in.md` | What a target repo must, should and may contain |
 | `.github/workflows/ci.yml`, `scripts/check` | The factory repo's own checks: script tests, conventions, shellcheck, actionlint |
 | `scripts/run-report` | Local: digests a run's transcript and outcome artifacts, since the Actions log hides the agent's conversation |
@@ -177,9 +177,9 @@ Decided in [#8](https://github.com/the-kwisatz-haderach/sw-factory/issues/8).
 
 **Rotation:**
 
-- The Claude token and the board PAT are created on the same day and share one expiry date, stored as a factory repo variable.
-- A monthly scheduled workflow opens a "rotate credentials" issue 30 days before that date.
-- The rotation script sets the new Claude token (and the Langfuse keys, which never expire) on every repo carrying the `sw-factory-target` topic.
+- The Claude token and the board PAT are created on the same day and share one expiry date, stored as the factory repo variable `CREDENTIALS_EXPIRE_ON` (`YYYY-MM-DD`).
+- A monthly scheduled workflow opens a "Rotate credentials" issue at least 30 days before that date. Runs are at most 31 days apart, so it opens on the first run with 60 or fewer days left, unless an open issue already has that exact title. A missing or malformed date fails the run rather than skipping it. The issue lists the steps: a new `setup-token`, a new board PAT, then the script.
+- The rotation script, `scripts/rotate-credentials <new expiry>`, sets the new Claude token (and the Langfuse keys, which never expire, if exported) on every repo carrying the `sw-factory-target` topic, by running `scripts/opt-in --rotate` on each. That mode decides the secrets only, with the same code as opting in, and requires the new token in the environment. It then sets `BOARD_PAT` on the factory repo. It requires both credentials, since they share the date, and moves `CREDENTIALS_EXPIRE_ON` only once every repo has the token, so a failed rotation keeps the reminder due. Built in [#37](https://github.com/the-kwisatz-haderach/sw-factory/issues/37).
 - If rotation slips, runs fail with `authentication_failed` and the board sweep fails.
 
 ## 5. Ticket states
@@ -465,10 +465,11 @@ These aren't tasks: no agent runs in them. They live in the **factory repo**, wh
 | Job | Trigger | Does | Token |
 | --- | --- | --- | --- |
 | Board sweep | hourly at :17 (`17 * * * *`), plus `workflow_dispatch`; the board lags the labels by up to an hour | Finds target repos by topic, adds every open issue to the board (`addProjectV2ItemById`, idempotent), sets Status from its `agent:` label (Triage when there's none), and moves closed tickets to Done. It writes only what differs, so an unchanged backlog costs no writes. 5-minute timeout. | classic PAT |
-| Rotation reminder | monthly schedule | Opens a "rotate credentials" issue 30 days before the shared expiry date | `GITHUB_TOKEN` |
+| Rotation reminder | monthly (`41 7 1 * *`), plus `workflow_dispatch` | Opens a "Rotate credentials" issue at least 30 days before the shared expiry date ([§4](#4-identity-and-secrets)), unless one is open. 5-minute timeout. | `GITHUB_TOKEN` |
 
 - **Why hourly:** the board is a view the owner checks a few times a day, not a trigger, so an hour's lag costs nothing. The sweep reads the whole backlog each time, and the classic PAT shares the owner's GraphQL rate limit, so it shouldn't run more often than it's needed. Scheduled runs in a public repo are disabled after 60 days without activity in it; re-enable the workflow if the board goes stale.
 - **Built in** `.github/workflows/board-sweep.yml`, with the logic in `scripts/board/` (`plan` decides the writes, `sweep` talks to GitHub).
+- **The reminder is built in** `.github/workflows/rotation-reminder.yml`, with the decision in `scripts/rotation/reminder`.
 
 The board is a write-only view. `projects_v2_item` webhooks are org-only, so nothing triggers from it ([#6](https://github.com/the-kwisatz-haderach/sw-factory/issues/6)).
 
@@ -578,6 +579,7 @@ The topic is the registry. The sweep and rotation script find target repos with 
 - **Usage:** run it, merge the PR, run it again. `docs/opt-in.md` is the owner's guide, and says what a target repo must, should and may contain.
 - **Built ([#36](https://github.com/the-kwisatz-haderach/sw-factory/issues/36)):** `scripts/opt-in-plan` makes every decision from the repo's state, and `scripts/opt-in` reads the repo and makes only the writes the plan names. The stub and the triage mapping come from `templates/factory.yml` and `templates/triage-labels.md`.
 - **`--check`:** verifies only, changes nothing.
+- **`--rotate`:** sets the secrets only, from the environment; `scripts/rotate-credentials` runs it on every target repo ([§4](#4-identity-and-secrets)).
 - **`--opt-out`:**
   - removes the topic
   - opens a PR deleting the stub
