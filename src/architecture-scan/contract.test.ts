@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { CANDIDATES_FILE, planIssues, STRENGTHS } from "./plan.ts";
+import { scanSession } from "./session.ts";
 
 const root = resolve(import.meta.dirname, "../..");
 const read = (path: string) => readFileSync(resolve(root, path), "utf8");
@@ -49,4 +50,16 @@ test("the vendored skill is the task skill's to call and records its upstream ve
 test("the task skill is started by the workflow only", () => {
   assert.match(skill, /^name: architecture-scan$/m);
   assert.match(skill, /^disable-model-invocation: true$/m);
+});
+
+test("the skill reads the closed candidates the prompt gives and never re-suggests one", () => {
+  const dirs = { repoDir: "/r", outDir: "/o", factoryDir: "/f" };
+  assert.ok(scanSession(dirs, []).prompt.includes("\nClosed candidates: none\n"));
+  assert.ok(
+    scanSession(dirs, [{ number: 1, title: "T", reason: "not planned" }]).prompt.includes(
+      "\nClosed candidates (most recently closed first):\n",
+    ),
+  );
+  assert.ok(skill.includes("- **Closed candidates:**"));
+  assert.ok(skill.includes("Never re-suggest a closed candidate"));
 });

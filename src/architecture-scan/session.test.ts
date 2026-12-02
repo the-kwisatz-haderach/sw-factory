@@ -2,10 +2,32 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { scanSession } from "./session.ts";
 
-const session = scanSession({ repoDir: "/work/repo", outDir: "/tmp/scan/out", factoryDir: "/tmp/factory" });
+const dirs = { repoDir: "/work/repo", outDir: "/tmp/scan/out", factoryDir: "/tmp/factory" };
+const session = scanSession(dirs, []);
 
-test("the prompt starts the architecture-scan skill with its output directory", () => {
-  assert.equal(session.prompt, ["/factory:architecture-scan", "Output directory: /tmp/scan/out/", ""].join("\n"));
+test("the prompt starts the architecture-scan skill with its output directory, and says no candidate was closed", () => {
+  assert.equal(
+    session.prompt,
+    ["/factory:architecture-scan", "Output directory: /tmp/scan/out/", "Closed candidates: none", ""].join("\n"),
+  );
+});
+
+test("the prompt lists the closed candidates in the order given", () => {
+  const closed = [
+    { number: 9, title: "Deepen the Order intake module", reason: "not planned" },
+    { number: 4, title: "Merge the pricing adapters", reason: "completed" },
+  ];
+  assert.equal(
+    scanSession(dirs, closed).prompt,
+    [
+      "/factory:architecture-scan",
+      "Output directory: /tmp/scan/out/",
+      "Closed candidates (most recently closed first):",
+      "- #9 Deepen the Order intake module (not planned)",
+      "- #4 Merge the pricing adapters (completed)",
+      "",
+    ].join("\n"),
+  );
 });
 
 test("the scan runs on Opus", () => {
