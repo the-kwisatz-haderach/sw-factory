@@ -1,6 +1,7 @@
 // What the architecture scan's agent session is given (#49): the prompt, the
 // model, the CLI's flags, and what the sandbox keeps read-only or writable.
 import { join } from "node:path";
+import type { ClosedCandidate } from "./prepare.ts";
 
 export interface ScanSession {
   readonly prompt: string;
@@ -21,14 +22,28 @@ const ALLOWED_TOOLS = [
 ];
 const DISALLOWED_TOOLS = ["Bash(git push:*)", "Bash(git commit:*)", "Bash(gh:*)"];
 
-export function scanSession(dirs: {
-  readonly repoDir: string;
-  /** Outside the checkout, since the checkout is read-only whole. */
-  readonly outDir: string;
-  readonly factoryDir: string;
-}): ScanSession {
+export function scanSession(
+  dirs: {
+    readonly repoDir: string;
+    /** Outside the checkout, since the checkout is read-only whole. */
+    readonly outDir: string;
+    readonly factoryDir: string;
+  },
+  /** The most recently closed first, for the agent not to re-suggest. */
+  closed: readonly ClosedCandidate[],
+): ScanSession {
   return {
-    prompt: ["/factory:architecture-scan", `Output directory: ${dirs.outDir}/`, ""].join("\n"),
+    prompt: [
+      "/factory:architecture-scan",
+      `Output directory: ${dirs.outDir}/`,
+      ...(closed.length === 0
+        ? ["Closed candidates: none"]
+        : [
+            "Closed candidates (most recently closed first):",
+            ...closed.map((c) => `- #${c.number} ${c.title} (${c.reason})`),
+          ]),
+      "",
+    ].join("\n"),
     // Judging depth across a whole codebase gets the strongest model (#49).
     model: "claude-opus-5-5",
     cliArgs: [

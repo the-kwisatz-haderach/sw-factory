@@ -6,7 +6,8 @@
 // Usage:
 //   node "$FACTORY/node_modules/tsx/dist/cli.mjs" "$FACTORY/src/architecture-scan/main.ts"
 //     In the scan job, from the target repo's checkout of its default branch.
-//     Reads RUNNER_TEMP and CLAUDE_CODE_OAUTH_TOKEN. Leaves the candidates
+//     Reads RUNNER_TEMP, CLAUDE_CODE_OAUTH_TOKEN, GH_REPO and GH_TOKEN (the
+//     job's GITHUB_TOKEN, to read the closed candidates). Leaves the candidates
 //     file in $RUNNER_TEMP/scan-out/, the planned issues (a JSON list of
 //     {title, body, labels}) in $RUNNER_TEMP/planned-issues.json for the
 //     filing step, and the transcript at
@@ -14,8 +15,9 @@
 //     or the candidates file is missing or malformed.
 //   tsx src/architecture-scan/main.ts --dry-run --repo <local clone>
 //     On the owner's Mac (seatbelt, macOS 14+), with CLAUDE_CODE_OAUTH_TOKEN
-//     exported. Scans a scratch clone of the local clone's checked-out commit
-//     and prints the issues it would file. It doesn't touch GitHub at all.
+//     exported and `gh` logged in. Scans a scratch clone of the local clone's
+//     checked-out commit and prints the prompt and the issues it would file.
+//     It only reads GitHub, for the closed candidates.
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -38,6 +40,8 @@ const FACTORY_DIR = resolve(import.meta.dirname, "../..");
 interface ScanRun {
   readonly sandbox: SandboxKind;
   readonly repoDir: string;
+  /** `owner/name`, for the closed candidates. */
+  readonly repo: string;
   /** Where the output directory, the transcript and Sandcastle's log go. */
   readonly scratchDir: string;
   readonly token: string;
@@ -46,12 +50,13 @@ interface ScanRun {
 /** Runs the scan; the plan is only made if the session ended well. */
 async function runScan(r: ScanRun): Promise<PlannedIssue[]> {
   const outDir = join(r.scratchDir, "scan-out");
-  const { headSha } = await prepareScanContext({ repoDir: r.repoDir, outDir });
-  console.log(`Scanning at ${headSha}.`);
+  const { headSha, closedCandidates } = await prepareScanContext({ repoDir: r.repoDir, outDir, repo: r.repo });
+  const session = scanSession({ repoDir: r.repoDir, outDir, factoryDir: FACTORY_DIR }, closedCandidates);
+  console.log(`Scanning ${r.repo} at ${headSha}. The prompt:\n${session.prompt}`);
   await runAgentSession({
     sandbox: r.sandbox,
     repoDir: r.repoDir,
-    ...scanSession({ repoDir: r.repoDir, outDir, factoryDir: FACTORY_DIR }),
+    ...session,
     token: r.token,
     abortAfterMs: Math.max(startedAt + BUDGET_MS - Date.now(), 1),
     transcriptPath: join(r.scratchDir, "claude-execution-output.json"),
@@ -77,6 +82,7 @@ async function inActions(): Promise<void> {
   const issues = await runScan({
     sandbox: "bwrap",
     repoDir: process.cwd(),
+    repo: required("GH_REPO"),
     scratchDir,
     token: required("CLAUDE_CODE_OAUTH_TOKEN"),
   });
@@ -91,10 +97,12 @@ async function dryRun(clone: string): Promise<void> {
   // clone carries the full history.
   const checkout = join(scratchDir, "checkout");
   await exec(clone, "git", ["clone", "-q", clone, checkout]);
+  // Asked in the owner's clone: the scratch clone's remote is a local path.
+  const repo = (await exec(clone, "gh", ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"])).trim();
 
   let failure: unknown;
   try {
-    process.stdout.write(describePlan(await runScan({ sandbox: "seatbelt", repoDir: checkout, scratchDir, token })));
+    process.stdout.write(describePlan(await runScan({ sandbox: "seatbelt", repoDir: checkout, repo, scratchDir, token })));
   } catch (e) {
     failure = e;
   }

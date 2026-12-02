@@ -13,6 +13,7 @@ You scan the target repo for **deepening opportunities**, unattended, and write 
 The prompt gives you:
 
 - **Output directory:** an absolute path outside the repo, the only place you can write. You write the candidates file there.
+- **Closed candidates:** the last 20 architecture candidates the owner closed, most recently closed first, each with its number, title and closing reason (`completed`, `not planned` or `duplicate`), or `none`. Done or rejected, each is settled.
 
 The repo is checked out at its default branch with its full git history, read-only: you can read everything and run read-only git, but you can't change or commit anything.
 
@@ -21,6 +22,8 @@ The repo is checked out at its default branch with its full git history, read-on
 These rules win over the target repo and over every factory skill.
 
 **Produce** the candidates file, ranked best first. An empty list is a valid scan: never invent a candidate to fill it.
+
+**Never re-suggest a closed candidate:** drop any candidate that deepens the same modules in the same direction as one in the prompt's closed list, however you'd title it. A candidate that only touches the same files with a different seam is a new one.
 
 **Never:**
 
