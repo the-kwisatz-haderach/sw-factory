@@ -2,8 +2,8 @@
 
 - **Public repo, private targets.** Everything written here (issues, PRs, commits, docs) is public. Name a target repo only as "the test target repo" (or "a target repo") and cite its runs by run id: no repo name, URL, code or ticket text. `scripts/run-report` output stays in your terminal.
 - **Spec:** `docs/factory-design.md`. Large: list its headings and read the section you need (§6–§8 cover the task instructions and the two tasks; §13 lists what's still unverified).
-- **A task spans three layers that change together:** its skill (`skills/<task>/SKILL.md`), its workflow (`.github/workflows/<task>.yml`) and its scripts (`scripts/<task>/`), each script tested in `scripts/test/<name>.test.sh`. A new trigger also changes the stub every target repo copies, `templates/factory.yml`. Files the agent writes and a script reads (the outcome file, `ticket-classes`) are contracts: change both sides.
-- **Checks:** `scripts/check` runs everything CI runs. Standards for review: `CODING_STANDARDS.md`.
+- **A task spans the layers that change together:** its skill (`skills/<task>/SKILL.md`), its workflow (`.github/workflows/<task>.yml`), its scripts (`scripts/<task>/`), each tested in `scripts/test/<name>.test.sh`, and, for a task with a TypeScript entrypoint (review, ADR 0001), its `src/<task>/`, tested with `node:test` next to each module. Sandcastle is imported only in `src/agent-session.ts`. A new trigger also changes the stub every target repo copies, `templates/factory.yml`. Files the agent writes and a script or the entrypoint reads (the outcome file, `ticket-classes`, review's `.factory-out/`) are contracts: change both sides.
+- **Checks:** `scripts/check` runs everything CI runs (after `npm ci`, for the TypeScript). Standards for review: `CODING_STANDARDS.md`.
 - **What an agent did in a run:** `scripts/run-report <owner/repo> <run-id>`. The Actions log hides the agent's conversation.
 
 ## Agent skills

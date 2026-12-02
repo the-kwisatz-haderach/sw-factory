@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 ---
 # Run the agent session in a Sandcastle sandbox, driven by a TypeScript entrypoint
 
