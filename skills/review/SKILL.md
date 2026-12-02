@@ -21,11 +21,11 @@ The prompt gives you:
 
 - **PR:** `#<m>`. **Ticket:** `#<n>`.
 - **Base:** the PR's merge-base with its base branch. **Head:** the commit you are reviewing, which is checked out.
-- **Run directory:** `.factory-run/` at the repo root. Git ignores it.
+- **Run directory:** `.factory-run/` at the repo root, read-only. Git ignores it.
   - `ticket.md`: the ticket's title, body and full comment thread. It is your only source for the ticket.
   - `pr-body.md`: the PR body, with its **Summary**, **Evidence** and **Merge Danger**.
   - `diff.patch`: the whole PR, `git diff <base> <head>`. The same as `git diff <base> HEAD` in the checkout.
-  - `review.json` and `outcome.json`: you write them, last.
+- **Output directory:** `.factory-out/` at the repo root. Git ignores it. You write `review.json` and `outcome.json` there, last.
 
 `.claude/`, `.mcp.json`, `CLAUDE.md`, `CODING_STANDARDS.md` and `CONTRIBUTING.md` in the checkout are the **base branch's** versions, put back by the workflow, so the PR can't rewrite the standards it is judged by. The diff still shows any change the PR makes to them; judge that change like any other.
 
@@ -33,7 +33,7 @@ The prompt gives you:
 
 These rules win over the target repo and over every factory skill.
 
-**Produce** `.factory-run/review.json` and `.factory-run/outcome.json`, whatever happens.
+**Produce** `.factory-out/review.json` and `.factory-out/outcome.json`, whatever happens.
 
 **Never:**
 
@@ -113,7 +113,7 @@ Go through both reports and check each finding against the diff yourself: drop a
 
 ### 5. Write the review file
 
-Write `.factory-run/review.json`:
+Write `.factory-out/review.json`:
 
 ```json
 {
@@ -129,7 +129,7 @@ Write `.factory-run/review.json`:
 
 ### 6. Write the outcome file
 
-As your final act, write `.factory-run/outcome.json`:
+As your final act, write `.factory-out/outcome.json`:
 
 ```json
 {"outcome": "pass", "reason": "<one line: what the PR does, and the worst comment if any>"}

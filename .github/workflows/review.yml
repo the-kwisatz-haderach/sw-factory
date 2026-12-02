@@ -31,7 +31,10 @@
 # The review never pushes code and never runs checks: the target repo's PR CI
 # is the deterministic gate, and runs alongside this without being read. The
 # split keeps it that way by permission, not by instruction: the job the agent
-# runs in can only read, and the job that writes runs no agent.
+# runs in can only read, and the job that writes runs no agent. Within that
+# job the agent session runs in a bwrap sandbox, driven by the factory's
+# TypeScript entrypoint (ADR 0001): it sees the model token and nothing else
+# of the runner, its processes included.
 name: review
 
 on:
@@ -153,9 +156,9 @@ jobs:
           || (!github.event.inputs.ticket && github.event.inputs.pr)
           || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-    # Read-only, and no id-token: nothing the agent can reach can push, post
-    # or set a status. The action gets this job's GITHUB_TOKEN rather than
-    # minting a Claude App token.
+    # Read-only, and no id-token: nothing in this job can push, post or set a
+    # status. The entrypoint reads the PR and ticket with this job's
+    # GITHUB_TOKEN; the sandboxed agent never sees it.
     permissions:
       contents: read
       issues: read
@@ -169,12 +172,15 @@ jobs:
     outputs:
       pr_number: ${{ steps.pr.outputs.number }}
       head_sha: ${{ steps.pr.outputs.head_sha }}
-      ticket: ${{ steps.context.outputs.ticket }}
+      ticket: ${{ steps.review.outputs.ticket }}
       reviewed: ${{ steps.ruled.outputs.reviewed }}
       usage_limited: ${{ steps.usage.outputs.limited }}
     env:
       GH_REPO: ${{ github.repository }}
+      # The agent's inputs, read-only to it, and its two output files: the
+      # entrypoint (src/review/session.ts) and the review skill name both.
       RUN_DIR: .factory-run
+      OUT_DIR: .factory-out
     steps:
       # The plugin comes from the exact commit of this running workflow, moved
       # out of the workspace so the target checkout can't see or load it.
@@ -261,88 +267,57 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The PR can't rewrite the standards it is reviewed against, or the
-      # tools the reviewer loads: `.claude/`, `.mcp.json`, `CLAUDE.md` and the
-      # standards files come from the base branch. Only the working tree
-      # changes; the diff still shows what the PR does to them. The action may
-      # restore some of these itself, but not reliably for a bot's PR run with
-      # a `prompt`, so the factory does it.
-      # No factory-setup: the review runs no code from the PR.
-      - name: Prepare the review context
-        id: context
+      # The sandbox's toolchain, outside the agent: Node for the entrypoint
+      # (pinned in the plugin's package-lock.json), the Claude Code CLI it runs,
+      # and Bubblewrap. Ubuntu 24.04 blocks unprivileged user namespaces with
+      # AppArmor, so bwrap gets a profile that allows them; Sandcastle refuses
+      # to run unsandboxed rather than fall back. No factory-setup: the review
+      # runs no code from the PR.
+      - name: Set up Node
+        if: env.REVIEW == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Set up the sandbox
         if: env.REVIEW == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
+          CLAUDE_CODE_VERSION: 2.1.334
         run: |
-          "$FACTORY/scripts/review/restore-base-config" "$BASE_TIP"
-          merge_base="$(git merge-base "$BASE_TIP" HEAD)"
-          echo "MERGE_BASE=$merge_base" >> "$GITHUB_ENV"
+          npm ci --prefix "$FACTORY" --no-audit --no-fund
+          npm install --global --no-audit --no-fund "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
+          sudo apt-get install -y -q bubblewrap > /dev/null
+          printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap %s flags=(unconfined) {\n  userns,\n}\n' "$(command -v bwrap)" \
+            | sudo tee /etc/apparmor.d/bwrap > /dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
 
-          # The run directory is git-ignored for this checkout only.
-          mkdir -p "$RUN_DIR"
-          echo "/$RUN_DIR/" >> .git/info/exclude
-
-          gh pr view "$PR_NUMBER" --json body --jq '.body // ""' > "$RUN_DIR/pr-body.md"
-          if ! ticket="$("$FACTORY/scripts/review/ticket-of" "$RUN_DIR/pr-body.md" "$HEAD_REF")"; then
-            echo "::error::Neither the PR body nor the branch names a ticket."
-            exit 1
-          fi
-          echo "TICKET=$ticket" >> "$GITHUB_ENV"
-          echo "ticket=$ticket" >> "$GITHUB_OUTPUT"
-          gh issue view "$ticket" --json number,title,body,comments \
-            | "$FACTORY/scripts/ticket-thread" > "$RUN_DIR/ticket.md"
-
-          git diff "$merge_base" HEAD > "$RUN_DIR/diff.patch"
-          mkdir -p "$RUNNER_TEMP/verdict"
-          "$FACTORY/scripts/review/diff-lines" < "$RUN_DIR/diff.patch" > "$RUNNER_TEMP/verdict/diff-lines.tsv"
-
-      # The agent reads only what was prepared above and the checkout. Its
-      # writes are two files, handed to the post job.
+      # The entrypoint (src/review/main.ts) prepares what the agent reads, from
+      # the base branch's config so the PR can't rewrite the standards it is
+      # reviewed against, then runs the agent session in bwrap: the model
+      # token its only variable, the plugin and the run directory read-only,
+      # Opus, the tools listed in src/review/session.ts and nothing else. It
+      # aborts the session 12 min after it started, prep included, so the
+      # transcript is still written; this step's timeout only backs that up. Its writes are the two files in the
+      # output directory, handed to the post job.
       - name: Review
-        id: claude
+        id: review
         if: env.REVIEW == 'true'
-        timeout-minutes: 12
-        uses: anthropics/claude-code-action@v1
-        with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # This job's read-only token instead of a minted Claude App token.
-          github_token: ${{ github.token }}
-          # The trigger is often claude[bot]'s own push, or the backstop's
-          # dispatch by github-actions[bot]; the action refuses bot actors it
-          # isn't told about.
-          allowed_bots: "claude[bot],github-actions[bot]"
-          prompt: |
-            /factory:review
-            PR: #${{ env.PR_NUMBER }}
-            Ticket: #${{ env.TICKET }}
-            Base: ${{ env.MERGE_BASE }} (merge-base with ${{ env.BASE_REF }})
-            Head: ${{ env.HEAD_SHA }}
-            Run directory: ${{ env.RUN_DIR }}/
-          # allowed_bots turns off the action's default auto permission mode,
-          # so every tool not allowed here is denied: reading, read-only git,
-          # skills and sub-agents, and Write for the two files in the run
-          # directory. Nothing written can leave the read-only job except
-          # through the verdict artifact.
-          # Opus: on the action's default model the review skipped its
-          # parallel sub-agents and reviewed alone.
-          claude_args: >-
-            --model claude-opus-5-5
-            --plugin-dir ${{ runner.temp }}/factory
-            --add-dir ${{ runner.temp }}/factory
-            --append-system-prompt-file ${{ runner.temp }}/factory/system.md
-            --allowedTools "Read,Glob,Grep,Write,Skill,Agent,Task,TodoWrite,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git status:*),Bash(git rev-parse:*),Bash(git merge-base:*),Bash(ls:*)"
-            --disallowedTools "Bash(git push:*),Bash(git commit:*),Bash(gh:*)"
+        timeout-minutes: 13
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: '"$FACTORY/node_modules/.bin/tsx" "$FACTORY/src/review/main.ts"'
 
       # A review that ended on the usage limit is not a verdict (§10). The step
       # fails the job whatever the agent step's own outcome, so no verdict is
       # handed on or posted; report-failure sets `error` instead.
-      # CLAUDE_CODE_RETRY_WATCHDOG stays unset, so the agent fails fast at the
-      # limit rather than waiting out the reset.
+      # CLAUDE_CODE_RETRY_WATCHDOG is never passed into the sandbox, so the
+      # agent fails fast at the limit rather than waiting out the reset.
       - name: Check for the usage limit
         id: usage
-        if: always() && steps.claude.outcome != 'skipped'
+        if: always() && steps.review.outcome != 'skipped'
         env:
-          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file || format('{0}/claude-execution-output.json', runner.temp) }}
+          EXECUTION_FILE: ${{ runner.temp }}/claude-execution-output.json
         run: |
           if "$FACTORY/scripts/usage-limited" "$EXECUTION_FILE"; then
             echo "limited=true" >> "$GITHUB_OUTPUT"
@@ -356,19 +331,19 @@ jobs:
       # timeout is shorter than the job's, so they still get time.
       - name: Upload the transcript
         id: transcript
-        if: always() && steps.claude.outcome != 'skipped'
+        if: always() && steps.review.outcome != 'skipped'
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: review-transcript-${{ github.run_attempt }}
-          path: ${{ steps.claude.outputs.execution_file || format('{0}/claude-execution-output.json', runner.temp) }}
+          path: ${{ runner.temp }}/claude-execution-output.json
           retention-days: 14
           if-no-files-found: ignore
 
       # Missing files are judged by the post job, which fails the run.
       - name: Hand the verdict to the post job
         if: env.REVIEW == 'true'
-        run: cp "$RUN_DIR/outcome.json" "$RUN_DIR/review.json" "$RUNNER_TEMP/verdict/" 2>/dev/null || true
+        run: mkdir -p "$RUNNER_TEMP/verdict" && cp "$OUT_DIR/outcome.json" "$OUT_DIR/review.json" "$RUNNER_TEMP/verdict/" 2>/dev/null || true
 
       - name: Upload the verdict
         if: env.REVIEW == 'true'
@@ -386,7 +361,7 @@ jobs:
       # the owner last added `agent:ready`, as the rework job counts them; if
       # they can't be read it is left out. Only this step holds the keys.
       - name: Trace the run in Langfuse
-        if: always() && steps.claude.outcome != 'skipped'
+        if: always() && steps.review.outcome != 'skipped'
         continue-on-error: true
         # Inside the margin the agent step's timeout leaves the job (§13 item 16).
         timeout-minutes: 2
@@ -396,18 +371,18 @@ jobs:
           LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
           ALLOWLIST: ${{ inputs.allowlist }}
           FACTORY_SHA: ${{ job.workflow_sha }}
-          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file || format('{0}/claude-execution-output.json', runner.temp) }}
+          EXECUTION_FILE: ${{ runner.temp }}/claude-execution-output.json
           JOB_STATUS: ${{ job.status }}
           USAGE_LIMITED: ${{ steps.usage.outputs.limited }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          read -r outcome verdict <<< "$("$FACTORY/scripts/langfuse/outcome" review "$USAGE_LIMITED" "$JOB_STATUS" "$RUN_DIR/outcome.json")"
+          read -r outcome verdict <<< "$("$FACTORY/scripts/langfuse/outcome" review "$USAGE_LIMITED" "$JOB_STATUS" "$OUT_DIR/outcome.json")"
           round=""
           if [ -n "${TICKET:-}" ] && "$FACTORY/scripts/review/review-history" "$TICKET" "$PR_NUMBER" "$RUNNER_TEMP" 2> /dev/null; then
             # The second field is the failure count, whichever the decision.
             round="$("$FACTORY/scripts/review/rework-round" "$ALLOWLIST" 0 "$RUNNER_TEMP/events.json" "$RUNNER_TEMP/statuses.json" | cut -d' ' -f2)" || round=""
           fi
-          "$FACTORY/scripts/run-summary" --skills review "$RUN_DIR/outcome.json" "$FACTORY" "$FACTORY_SHA" "$BASE_TIP" "$EXECUTION_FILE" \
+          "$FACTORY/scripts/run-summary" --skills review "$OUT_DIR/outcome.json" "$FACTORY" "$FACTORY_SHA" "$BASE_TIP" "$EXECUTION_FILE" \
             > "$RUNNER_TEMP/skills.txt" || : > "$RUNNER_TEMP/skills.txt"
           jq -n --rawfile skills "$RUNNER_TEMP/skills.txt" \
             --arg repo "$GH_REPO" --arg ticket "${TICKET:-}" --arg pr "$PR_NUMBER" \
@@ -427,7 +402,7 @@ jobs:
         if: always() && env.REVIEW == 'true'
         env:
           FACTORY_SHA: ${{ job.workflow_sha }}
-          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file || format('{0}/claude-execution-output.json', runner.temp) }}
+          EXECUTION_FILE: ${{ runner.temp }}/claude-execution-output.json
           JOB_STATUS: ${{ job.status }}
           USAGE_LIMITED: ${{ steps.usage.outputs.limited }}
           ARTIFACT_NAME: review-transcript-${{ github.run_attempt }}
@@ -437,7 +412,7 @@ jobs:
             outcome="usage limit hit; \`factory/review\` set to \`error\`, not a verdict"
           elif [ "$JOB_STATUS" != "success" ]; then
             outcome="\`failed\` (job $JOB_STATUS)"
-          elif verdict="$("$FACTORY/scripts/review/read-outcome" "$RUN_DIR/outcome.json" "$RUNNER_TEMP/summary-description.txt" 2>/dev/null)"; then
+          elif verdict="$("$FACTORY/scripts/review/read-outcome" "$OUT_DIR/outcome.json" "$RUNNER_TEMP/summary-description.txt" 2>/dev/null)"; then
             outcome="review verdict \`$verdict\`, which the post job sets as \`factory/review\` (\"$(cat "$RUNNER_TEMP/summary-description.txt")\")"
           else
             outcome="\`failed\`: no valid outcome file, so the post job fails the run"
@@ -450,7 +425,7 @@ jobs:
             echo "- **Outcome:** $outcome"
             "$FACTORY/scripts/run-figures" "$EXECUTION_FILE" \
               || echo "- **Turns, tokens and cost:** could not be read"
-            "$FACTORY/scripts/run-summary" review "$RUN_DIR/outcome.json" "$FACTORY" "$FACTORY_SHA" "$BASE_TIP" "$EXECUTION_FILE" \
+            "$FACTORY/scripts/run-summary" review "$OUT_DIR/outcome.json" "$FACTORY" "$FACTORY_SHA" "$BASE_TIP" "$EXECUTION_FILE" \
               || echo "- **Skills run:** could not be read"
             if [ -n "$ARTIFACT_URL" ]; then
               echo "- **Transcript:** [$ARTIFACT_NAME]($ARTIFACT_URL), kept 14 days; the factory's \`scripts/run-report $GH_REPO $GITHUB_RUN_ID\` digests it"
