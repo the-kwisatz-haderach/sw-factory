@@ -268,10 +268,19 @@ Decided in [#17](https://github.com/the-kwisatz-haderach/sw-factory/issues/17).
   - Which version ran is logged in the job summary and as a Langfuse attribute.
   - Other project skills stay model-invocable as project knowledge.
 - **Left out:**
-  - human-in-the-loop skills: grilling, prototype, wizard, wayfinder, triage, to-tickets, to-spec
+  - human-in-the-loop skills: grilling, prototype, wizard, wayfinder, triage, to-tickets, to-spec (`factory:grill-candidate` carries its own grilling method instead; below)
   - `research`
   - `implement`, which the implementer task replaces
   - `improve-codebase-architecture`
+
+### Local skill: `factory:grill-candidate`
+
+The one factory skill run by the owner rather than a task ([#51](https://github.com/the-kwisatz-haderach/sw-factory/issues/51)). Written for the factory, not vendored, and `disable-model-invocation: true`: the owner runs `/factory:grill-candidate <issue>` in a local checkout of the target repo, with the factory loaded through `--plugin-dir` and no `system.md`, whose prohibitions (labels, the outcome file) are for unattended runs.
+
+- **Input:** one architecture candidate. The skill reads its body and every comment first.
+- **Session:** attended, so the owner makes every decision. It grills in rounds, each question with a recommended answer, and applies the domain checks itself (glossary clashes, fuzzy terms, edge-case scenarios, conflicts with an ADR, ADR-worthiness from `factory:domain-modeling`'s `ADR-FORMAT.md`). The upstream `grilling` and `domain-modeling` don't fit as they are: the first is left out above, and the factory's `domain-modeling` is unattended and writes to the repo.
+- **Writes:** nothing to the checkout. One "Grilling outcome" comment on the ticket, posted once the owner approves the draft, with headings for the interface shape, what sits behind the seam, the tests, what is ruled out, glossary terms, ADR-worthy decisions, and anything still open. The issue body is never edited.
+- **Hand-off:** it then asks whether to swap `agent:needs-human` for `agent:ready`, and changes the labels only on an explicit yes. The implementer then builds the candidate as a refactor, writing the glossary terms and ADRs the comment lists, each ADR citing the comment ([Domain docs](#domain-docs)).
 
 ### What the target repo provides
 
@@ -292,7 +301,7 @@ Decided in [#17](https://github.com/the-kwisatz-haderach/sw-factory/issues/17).
 
 - **`GLOSSARY.md`:** the implementer may add or update entries for concepts its change introduces, via `factory:domain-modeling`, creating the file lazily.
 - **ADRs: the factory records decisions but never makes them.**
-  - The implementer writes an ADR only when the decision is already in the ticket thread, and the ADR cites that comment.
+  - The implementer writes an ADR only when the decision is already in the ticket thread, and the ADR cites that comment. For an architecture candidate, that comment is the "Grilling outcome".
   - An ADR-worthy decision missing from the thread → Stop with `needs-human`, giving the question and a recommended answer.
   - A ticket that contradicts an existing ADR → Stop, "premise is wrong", unless the ticket explicitly asks for supersession.
   - A new or superseded ADR is a one-way door in **Merge Danger**.
