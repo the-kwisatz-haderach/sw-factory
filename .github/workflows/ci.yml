@@ -1,6 +1,7 @@
 # The factory repo's own checks (scripts/check): the script tests, the
-# mechanical conventions, shellcheck and actionlint. Runs here only; target
-# repos call implementer.yml and review.yml, never this.
+# TypeScript typecheck and tests, the mechanical conventions, shellcheck and
+# actionlint. Runs here only; target repos call implementer.yml and
+# review.yml, never this.
 name: ci
 
 on:
@@ -19,6 +20,11 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      # The TypeScript entrypoints' toolchain, pinned in package-lock.json.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --no-audit --no-fund
       # shellcheck is on the runner image; actionlint runs from its Docker
       # image. CI=true makes a missing linter fail rather than be skipped.
       - run: scripts/check

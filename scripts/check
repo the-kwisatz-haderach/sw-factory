@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Usage: check
 # The factory repo's own checks, run by CI (.github/workflows/ci.yml) and the
-# pre-commit hook (.githooks/pre-commit): the script tests, the mechanical
-# conventions, shellcheck on every script, and actionlint on the workflows.
+# pre-commit hook (.githooks/pre-commit): the script tests, the TypeScript
+# typecheck and tests (after `npm ci`), the mechanical conventions, shellcheck
+# on every script, and actionlint on the workflows.
 # A linter that isn't installed runs from its Docker image; with neither, it
 # is skipped with a warning locally and fails the check in CI.
 set -euo pipefail
@@ -29,6 +30,18 @@ linter() {
 step "tests"
 scripts/test/run > /tmp/factory-check-tests.$$ 2>&1 || { grep -E '^==|FAIL' /tmp/factory-check-tests.$$; status=1; }
 rm -f /tmp/factory-check-tests.$$
+
+step "typescript"
+if [ -x node_modules/.bin/tsc ]; then
+  node_modules/.bin/tsc --noEmit || status=1
+  npm test --silent > /tmp/factory-check-ts.$$ 2>&1 || { sed -n '/failing tests:/,$p' /tmp/factory-check-ts.$$; status=1; }
+  rm -f /tmp/factory-check-ts.$$
+elif [ -n "${CI:-}" ]; then
+  echo "node_modules is missing: run npm ci first." >&2
+  status=1
+else
+  echo "warning: typescript skipped: run npm ci first." >&2
+fi
 
 step "conventions"
 scripts/check-conventions || status=1
