@@ -14,11 +14,10 @@ The prompt gives you:
 
 - **Ticket:** `#<n>`.
 - **Open PR:** `#<m>` when you are continuing an existing PR, or `none`.
-- **Run directory:** `.factory-run/` at the repo root. Git ignores it, so nothing in it is ever committed.
+- **Run directory:** `.factory-run/` at the repo root, read-only. Git ignores it.
   - `ticket.md`: the ticket's title, body and full comment thread, written by the workflow. Read it first. It is your only source for the ticket.
   - `pr.md`: only when continuing a PR. The PR's conversation comments, reviews and inline review comments, oldest first. It is your only source for the PR.
-  - `pr-body.md`: you write it, through the `pr` skill.
-  - `outcome.json`: you write it last.
+- **Output directory:** `.factory-out/` at the repo root. Git ignores it, so nothing in it is ever committed. You write `pr-body.md` there through the `pr` skill, and `outcome.json` last.
 
 ## Task contract
 
@@ -26,13 +25,13 @@ These rules win over the target repo and over every factory skill.
 
 **Produce** either:
 
-- **`done`:** the change committed on the current branch, the `## Checks` commands passing, `.factory-run/pr-body.md` written in full, and the ticket class recorded in the outcome file; or
+- **`done`:** the change committed on the current branch, the `## Checks` commands passing, `.factory-out/pr-body.md` written in full, and the ticket class recorded in the outcome file; or
 - **`needs-human`:** no PR, and a comment for the ticket holding either a question with your recommended answer, or a give-up reason that says what you tried.
 
 **Never:**
 
 - push, switch branch, rewrite or force-push history, or open a PR. The workflow does that.
-- commit anything under `.factory-run/`.
+- commit anything under `.factory-run/` or `.factory-out/`.
 - touch labels, or anything under `.github/workflows/` or `.github/actions/factory-setup/`. A continued PR runs its branch's factory-setup before you start.
 - weaken checks: skip or delete tests, loosen lint, edit CI.
 - change the `## Checks` section of `CLAUDE.md`. The run fails if it differs from the default branch's.
@@ -109,9 +108,9 @@ Either way the task contract still wins. Record every skill you called, by its b
 
    A skill that ends in a `needs-human` outcome ends the run: write it as your outcome (step 8).
 5. **Run `## Checks`** again. Every command must pass. If they won't go green without weakening a check, stop and say what you tried.
-6. **Commit** on the current branch with a message that says what changed and why. `git status` must show no uncommitted changes outside `.factory-run/`.
-7. **Write the PR body.** Call `pr` (see **Calling a skill**) for ticket `#<n>`, writing to `.factory-run/pr-body.md`. Tell it the ticket class so it shows the class's Evidence, which must be output this run produced. It must contain `Closes #<n>` and the headings `## Summary`, `## Evidence` and `## Merge Danger`, or the run fails. **Merge Danger** must declare, by name, any security-sensitive code, new dependency, breaking change, migration, and new or superseded ADR.
-8. **Write the outcome file** `.factory-run/outcome.json`, as your final act, whatever happened:
+6. **Commit** on the current branch with a message that says what changed and why. `git status` must show no uncommitted changes.
+7. **Write the PR body.** Call `pr` (see **Calling a skill**) for ticket `#<n>`, writing to `.factory-out/pr-body.md`. Tell it the ticket class so it shows the class's Evidence, which must be output this run produced. It must contain `Closes #<n>` and the headings `## Summary`, `## Evidence` and `## Merge Danger`, or the run fails. **Merge Danger** must declare, by name, any security-sensitive code, new dependency, breaking change, migration, and new or superseded ADR.
+8. **Write the outcome file** `.factory-out/outcome.json`, as your final act, whatever happened:
 
    ```json
    {

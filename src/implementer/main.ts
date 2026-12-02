@@ -1,0 +1,203 @@
+// The implementer's entrypoint (docs/factory-design.md §7, ADR 0001):
+// prepares the ticket's branch and run directory, then runs the agent session
+// in a sandbox. It replaces implementer.yml's branch-prep and agent steps; the
+// triggers, the daily cap, the pick and claim, concurrency, the timeouts, the
+// outcome checks, the push and `report-failure` stay in the workflow, which
+// alone can see them or holds the tokens for them.
+//
+// Usage:
+//   node "$FACTORY/node_modules/tsx/dist/cli.mjs" "$FACTORY/src/implementer/main.ts"
+//     In implementer.yml's implement job, from the target repo's checkout.
+//     Reads TICKET, BRANCH, PR_NUMBER (empty for a new branch), GH_REPO,
+//     RUNNER_TEMP, GITHUB_ENV and CLAUDE_CODE_OAUTH_TOKEN; GH_TOKEN for gh's
+//     reads. Sets BASE_SHA for later steps before the session starts, leaves
+//     the agent's commits on the branch and its outcome file and PR body in
+//     .factory-out/, and the transcript at
+//     $RUNNER_TEMP/claude-execution-output.json. Exits 1 if the context
+//     can't be prepared or the session fails.
+//   tsx src/implementer/main.ts --dry-run --repo <local clone> --ticket <n>
+//     On the owner's Mac (seatbelt, macOS 14+), under their gh login and with
+//     CLAUDE_CODE_OAUTH_TOKEN exported. Builds the ticket in a scratch clone of
+//     the local clone, from the default branch or the ticket's open PR, and
+//     prints the outcome, the commits and the PR body. It only reads GitHub:
+//     nothing is pushed, posted or labelled, and the ticket isn't claimed.
+import { appendFile, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { runAgentSession, type SandboxKind } from "../agent-session.ts";
+import { exec } from "../exec.ts";
+import { OUT_DIR } from "../run-dirs.ts";
+import { prepareImplementerContext } from "./prepare.ts";
+import { implementerSession } from "./session.ts";
+
+/**
+ * The entrypoint's budget, prep included, so the session's abort always
+ * lands inside the step's 40 min and the transcript gets written.
+ */
+const BUDGET_MS = 39 * 60_000;
+const startedAt = Date.now();
+const FACTORY_DIR = resolve(import.meta.dirname, "../..");
+
+interface ImplementerRun {
+  readonly sandbox: SandboxKind;
+  readonly repoDir: string;
+  readonly repo: string;
+  readonly ticket: number;
+  readonly pr: number | undefined;
+  /** Where the transcript and Sandcastle's log go. */
+  readonly scratchDir: string;
+  readonly token: string;
+  /** Told where the run started before the agent starts, so a failed session still records it. */
+  readonly onBase: (baseSha: string) => Promise<void>;
+}
+
+async function runImplementer(r: ImplementerRun): Promise<void> {
+  const { baseSha } = await prepareImplementerContext({
+    factoryDir: FACTORY_DIR,
+    repoDir: r.repoDir,
+    repo: r.repo,
+    ticket: r.ticket,
+    branch: branchOf(r.ticket),
+    pr: r.pr,
+  });
+  await r.onBase(baseSha);
+  await runAgentSession({
+    sandbox: r.sandbox,
+    repoDir: r.repoDir,
+    ...implementerSession({ ticket: r.ticket, pr: r.pr }, { repoDir: r.repoDir, factoryDir: FACTORY_DIR }),
+    token: r.token,
+    abortAfterMs: Math.max(startedAt + BUDGET_MS - Date.now(), 1),
+    transcriptPath: join(r.scratchDir, "claude-execution-output.json"),
+    logPath: join(r.scratchDir, "sandcastle.log"),
+  });
+}
+
+const branchOf = (ticket: number) => `agent/issue-${ticket}`;
+
+function required(name: string): string {
+  const value = process.env[name];
+  if (!value) throw new Error(`${name} is not set.`);
+  return value;
+}
+
+function issueNumber(value: string | undefined, what: string): number {
+  if (!value || !/^[1-9][0-9]*$/.test(value)) throw new Error(`'${value ?? ""}' is not a ${what} number.`);
+  return Number(value);
+}
+
+async function inActions(): Promise<void> {
+  const ticket = issueNumber(required("TICKET"), "ticket");
+  // The workflow names the branch too; they must agree.
+  if (required("BRANCH") !== branchOf(ticket)) throw new Error(`BRANCH is not ${branchOf(ticket)}.`);
+  const pr = process.env["PR_NUMBER"];
+  await runImplementer({
+    sandbox: "bwrap",
+    repoDir: process.cwd(),
+    repo: required("GH_REPO"),
+    ticket,
+    pr: pr ? issueNumber(pr, "PR") : undefined,
+    scratchDir: required("RUNNER_TEMP"),
+    token: required("CLAUDE_CODE_OAUTH_TOKEN"),
+    onBase: async (baseSha) => appendFile(required("GITHUB_ENV"), `BASE_SHA=${baseSha}\n`),
+  });
+}
+
+async function dryRun(clone: string, ticket: number): Promise<void> {
+  const token = required("CLAUDE_CODE_OAUTH_TOKEN");
+  const inClone = async (file: string, args: readonly string[], input?: string) =>
+    (await exec(clone, file, args, input)).trim();
+  const script = (path: string) => join(FACTORY_DIR, "scripts", path);
+
+  // The same reads and decisions as implementer.yml's "Find an open PR to
+  // continue" and "Pre-flight".
+  const repo = await inClone("gh", ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]);
+  const defaultBranch = await inClone("gh", ["repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"]);
+  const branch = branchOf(ticket);
+  const prList = await inClone("gh", ["pr", "list", "--repo", repo, "--head", branch, "--state", "open", "--json", "number,isCrossRepository"]);
+  const prLine = await inClone(script("implementer/pr-to-continue"), [], prList);
+  const pr = prLine ? Number(prLine) : undefined;
+
+  const fetched = async (ref: string) => {
+    await inClone("git", ["fetch", "-q", "origin", ref]);
+    return inClone("git", ["rev-parse", "FETCH_HEAD"]);
+  };
+  const defaultTip = await fetched(defaultBranch);
+  const start = pr === undefined ? defaultTip : await fetched(branch);
+
+  const scratchDir = await mkdtemp(join(tmpdir(), `factory-implementer-${ticket}-`));
+  const defaultClaudeMd = join(scratchDir, "default-claude.md");
+  await writeFile(defaultClaudeMd, await exec(clone, "git", ["show", `${defaultTip}:CLAUDE.md`]).catch(() => ""));
+  await exec(clone, script("implementer/checks-section"), [defaultClaudeMd]).catch(() => {
+    throw new Error(`CLAUDE.md on ${defaultBranch} has no ## Checks section: the run would hand the ticket back at pre-flight.`);
+  });
+
+  // A scratch clone, not a worktree: the run makes the ticket's branch and
+  // commits on it, which must not touch the owner's clone.
+  const checkout = join(scratchDir, "checkout");
+  await inClone("git", ["clone", "-q", "--no-checkout", clone, checkout]);
+  const inCheckout = async (args: readonly string[]) => (await exec(checkout, "git", args)).trim();
+  // Continuing a PR, the checkout is on its branch; else prep makes it.
+  await inCheckout(pr === undefined ? ["checkout", "-q", "--detach", start] : ["checkout", "-q", "-b", branch, start]);
+  console.log(`Building ticket #${ticket} of ${repo} ${pr === undefined ? `from ${defaultBranch}` : `on PR #${pr}`} at ${start}.`);
+
+  let failure: unknown;
+  let base = start;
+  try {
+    await runImplementer({
+      sandbox: "seatbelt",
+      repoDir: checkout,
+      repo,
+      ticket,
+      pr,
+      scratchDir,
+      token,
+      onBase: async (baseSha) => {
+        base = baseSha;
+      },
+    });
+  } catch (e) {
+    failure = e;
+  }
+
+  // What the workflow's "Check the outcome" step would read.
+  const out = join(checkout, OUT_DIR);
+  const commentPath = join(scratchDir, "agent-comment.md");
+  try {
+    const outcome = (await exec(scratchDir, script("implementer/read-outcome"), [join(out, "outcome.json"), commentPath])).trim();
+    console.log(`Outcome: ${outcome}`);
+    if (outcome === "needs-human") {
+      console.log(await readFile(commentPath, "utf8"));
+    } else {
+      console.log(`Commits:\n${(await inCheckout(["log", "--oneline", `${base}..HEAD`])) || "(none: the run would fail)"}`);
+      try {
+        await exec(scratchDir, script("implementer/check-pr-body"), [join(out, "pr-body.md"), String(ticket)]);
+      } catch (e) {
+        console.log(`The PR body breaks the contract, so the run would fail: ${e instanceof Error ? e.message : e}`);
+      }
+      console.log(await readFile(join(out, "pr-body.md"), "utf8").catch(() => "(no PR body)"));
+    }
+  } catch {
+    console.log("No valid outcome file: the run would fail.");
+  }
+  console.log(`Transcript: ${join(scratchDir, "claude-execution-output.json")}`);
+  console.log(`Checkout: ${checkout} (remove with: rm -rf ${scratchDir})`);
+  if (failure !== undefined) throw failure;
+}
+
+async function main(): Promise<void> {
+  const { values } = parseArgs({
+    options: { "dry-run": { type: "boolean" }, repo: { type: "string" }, ticket: { type: "string" } },
+  });
+  if (values["dry-run"]) {
+    if (!values.repo) throw new Error("--dry-run needs --repo <local clone>.");
+    await dryRun(resolve(values.repo), issueNumber(values.ticket, "ticket"));
+  } else {
+    await inActions();
+  }
+}
+
+main().catch((e: unknown) => {
+  console.error(e instanceof Error ? e.message : e);
+  process.exit(1);
+});

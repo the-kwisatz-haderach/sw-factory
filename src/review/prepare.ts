@@ -5,7 +5,7 @@
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { exec } from "../exec.ts";
-import { OUT_DIR, RUN_DIR } from "./session.ts";
+import { OUT_DIR, RUN_DIR } from "../run-dirs.ts";
 
 export interface PrepareOptions {
   /** The factory plugin checkout, for its scripts. */

@@ -12,7 +12,7 @@ The factory never scaffolds any of these files. It reads them if they're there.
 | **Should** | `CODING_STANDARDS.md` (or `CONTRIBUTING.md`) | Read by the implementer, and by review's Standards axis. |
 | **Should** | `GLOSSARY.md` | The domain vocabulary. The implementer may add entries for concepts it introduces. |
 | **Should** | `docs/adr/` | Decisions the implementer must respect. It records an ADR only when the decision is already in the ticket thread. |
-| May | `.github/actions/factory-setup` | A composite action that installs the toolchain and dependencies before the agent runs. |
+| May | `.github/actions/factory-setup` | A composite action that installs the toolchain and dependencies before the agent runs. The agent works in a sandbox that sees the toolchain only through `PATH`, with a home of its own: install outside `~` (or into a `PATH` dir) and put it on `PATH`. Variables the action sets (`JAVA_HOME`, `GOPATH`, …) don't reach the agent. |
 | May | A Claude Code `Stop` hook in `.claude/settings.json` | Enforces the checks inside a run. |
 | May | `docs/agents/triage-labels.md` | If it exists, the opt-in PR replaces it with the factory's mapping of the triage roles to `agent:` labels (`templates/triage-labels.md`). |
 
