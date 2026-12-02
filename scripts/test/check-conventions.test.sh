@@ -53,5 +53,30 @@ expect_output "a test file that skips lib.sh and finish is named" \
   "$(printf '%s\n' "scripts/test/bare.test.sh: doesn't source lib.sh" "scripts/test/bare.test.sh: doesn't end with 'finish'")" \
   "$check" "$tmp"
 expect_status "any violation fails" 1 "$check" "$tmp"
+rm "$tmp/scripts/test/bare.test.sh"
+
+# skill <name> <frontmatter>: skills/<name>/SKILL.md under the fixture root.
+skill() { mkdir -p "$tmp/skills/$1"; printf -- '---\n%s\n---\n\n# Body\n' "$2" > "$tmp/skills/$1/SKILL.md"; }
+skill task 'name: task
+description: A task skill.
+disable-model-invocation: true'
+skill vendored 'name: vendored
+description: A vendored factory skill.'
+printf 'upstream\n' > "$tmp/skills/vendored/UPSTREAM.md"
+expect_status "a task skill and a vendored skill that follow the conventions pass" 0 "$check" "$tmp"
+
+skill misnamed 'name: other
+description: A skill.
+disable-model-invocation: true'
+expect_output "a skill whose name isn't its directory is named" \
+  "skills/misnamed/SKILL.md: name isn't 'misnamed'" "$check" "$tmp"
+rm -r "$tmp/skills/misnamed"
+
+skill invocable 'name: invocable
+description: A factory-owned skill the model could call.'
+expect_output "a factory-owned skill that the model can invoke is named" \
+  "skills/invocable/SKILL.md: factory-owned (no UPSTREAM.md) but lacks 'disable-model-invocation: true'" \
+  "$check" "$tmp"
+rm -r "$tmp/skills/invocable"
 
 finish
