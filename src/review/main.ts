@@ -25,7 +25,8 @@ import { parseArgs } from "node:util";
 import { runAgentSession, type SandboxKind } from "../agent-session.ts";
 import { exec } from "../exec.ts";
 import { prepareReviewContext } from "./prepare.ts";
-import { OUT_DIR, reviewSession } from "./session.ts";
+import { OUT_DIR } from "../run-dirs.ts";
+import { reviewSession } from "./session.ts";
 
 /**
  * The entrypoint's budget, context prep included, so the session's abort

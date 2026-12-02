@@ -1,11 +1,7 @@
 // What the review's agent session is given (docs/factory-design.md §8): the
 // prompt, the model, the CLI's flags and what the sandbox keeps read-only.
 import { join } from "node:path";
-
-/** The prepared inputs, written by the entrypoint; read-only to the agent. */
-export const RUN_DIR = ".factory-run";
-/** `review.json` and `outcome.json`, the only files the agent hands on. */
-export const OUT_DIR = ".factory-out";
+import { OUT_DIR, RUN_DIR } from "../run-dirs.ts";
 
 export interface ReviewTarget {
   readonly pr: number;

@@ -5,7 +5,10 @@
 # UTC, the previous run chains on, or a failed review sends its PR back for
 # rework (review.yml); the run claims the oldest ready ticket, the agent
 # builds it with the factory plugin, and on outcome `done` the branch is
-# pushed and the PR opened as `claude[bot]`. If the ticket's
+# pushed and the PR opened as `claude[bot]`. The agent session runs in a
+# bwrap sandbox, driven by the factory's TypeScript entrypoint (ADR 0001): it
+# sees the model token and nothing else of the runner, its processes
+# included, so it can't push, post or mint a token. If the ticket's
 # branch already has an open PR, the run continues that PR instead: new
 # commits on its branch, no force-push, the body rewritten. Without one, a
 # leftover branch of the same name is deleted before the push.
@@ -93,6 +96,8 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
+      # For the claude[bot] token the push and hand-back steps mint. The
+      # sandboxed agent can't reach the OIDC request (§13 item 18).
       id-token: write
     # Read by report-failure, which runs even after a timeout or a cancel.
     outputs:
@@ -100,13 +105,16 @@ jobs:
       auth_failed: ${{ steps.auth.outputs.failed }}
       usage_limited: ${{ steps.usage.outputs.limited }}
     env:
-      # Deliberately no job-level GH_TOKEN: the agent step must not inherit a
-      # token it could use to touch labels. Each bookkeeping step sets its own.
+      # Deliberately no job-level GH_TOKEN: each step that needs one sets its
+      # own. The entrypoint reads with it; the sandbox never sees it.
       GH_REPO: ${{ github.repository }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       # A schedule event carries no repository, but runs on the default branch.
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}
+      # The agent's inputs, read-only to it, and its two output files: the
+      # entrypoint (src/run-dirs.ts) and the implementer skill name both.
       RUN_DIR: .factory-run
+      OUT_DIR: .factory-out
       # Runs that claim a ticket per repo per UTC day, every kind counted (§10).
       DAILY_CAP: 4
     steps:
@@ -216,8 +224,8 @@ jobs:
             | "$FACTORY/scripts/implementer/pr-to-continue")"
           echo "PR_NUMBER=$pr" >> "$GITHUB_ENV"
 
-      # No persisted credentials: the agent step must hold no GITHUB_TOKEN, and
-      # the push step brings its own.
+      # No persisted credentials: the checkout's git config must hold no
+      # token, and the push step brings its own.
       - name: Check out the target repo
         if: env.TICKET != ''
         uses: actions/checkout@v6
@@ -226,81 +234,56 @@ jobs:
           ref: ${{ env.PR_NUMBER != '' && env.BRANCH || '' }}
           persist-credentials: false
 
+      # The sandbox's toolchain, outside the agent: Node for the entrypoint,
+      # then scripts/setup-sandbox (the entrypoint's packages, the Claude Code
+      # CLI and Bubblewrap). Before factory-setup, so the target's own
+      # toolchain comes first on PATH, which the sandbox inherits; the
+      # entrypoint runs on this Node by its path whatever factory-setup adds.
+      - name: Set up Node
+        if: env.TICKET != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Set up the sandbox
+        if: env.TICKET != ''
+        run: |
+          "$FACTORY/scripts/setup-sandbox" "$FACTORY"
+          echo "FACTORY_NODE=$(command -v node)" >> "$GITHUB_ENV"
+
+      # The sandbox gets the toolchain only through PATH: what factory-setup
+      # installs outside the home dir and puts on PATH reaches the agent's
+      # `## Checks`; variables it sets do not (docs/opt-in.md).
       - name: Run the target repo's factory-setup
         if: env.TICKET != '' && hashFiles('.github/actions/factory-setup/action.yml', '.github/actions/factory-setup/action.yaml') != ''
         uses: ./.github/actions/factory-setup
 
-      - name: Prepare the branch and run directory
-        if: env.TICKET != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # Steps run without pipefail; a failed `gh` below must fail the step.
-          set -o pipefail
-          # When continuing a PR the checkout is already on its branch, and
-          # BASE_SHA is the PR's head, so the checks below see only new commits.
-          if [ -z "$PR_NUMBER" ]; then
-            git checkout -b "$BRANCH"
-          fi
-          echo "BASE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
-          # The run directory is git-ignored for this checkout only, so the
-          # agent's outcome file and PR body can never be committed.
-          mkdir -p "$RUN_DIR"
-          echo "/$RUN_DIR/" >> .git/info/exclude
-          gh issue view "$TICKET" --json number,title,body,comments \
-            | "$FACTORY/scripts/ticket-thread" > "$RUN_DIR/ticket.md"
-          if [ -n "$PR_NUMBER" ]; then
-            fetch() { gh api --paginate --slurp "repos/$GH_REPO/$1?per_page=100" | jq 'add // []'; }
-            fetch "issues/$PR_NUMBER/comments" > "$RUNNER_TEMP/pr-comments.json"
-            fetch "pulls/$PR_NUMBER/reviews" > "$RUNNER_TEMP/pr-reviews.json"
-            fetch "pulls/$PR_NUMBER/comments" > "$RUNNER_TEMP/pr-review-comments.json"
-            gh pr view "$PR_NUMBER" --json number,title,url \
-              | jq --slurpfile comments "$RUNNER_TEMP/pr-comments.json" \
-                   --slurpfile reviews "$RUNNER_TEMP/pr-reviews.json" \
-                   --slurpfile review_comments "$RUNNER_TEMP/pr-review-comments.json" \
-                   '. + {comments: $comments[0], reviews: $reviews[0], review_comments: $review_comments[0]}' \
-              | "$FACTORY/scripts/implementer/pr-context" > "$RUN_DIR/pr.md"
-          fi
-
+      # The entrypoint (src/implementer/main.ts) makes the ticket's branch (or
+      # stays on the PR's), sets BASE_SHA, writes the run directory and the
+      # claude[bot] commit identity, then runs the agent session in bwrap: the
+      # model token its only variable, the plugin and the run directory
+      # read-only, the git dir's config and hooks read-only (Sandcastle's own
+      # guard), Opus, the tools listed in src/implementer/session.ts and
+      # nothing else. It aborts the session 39 min after it started, prep
+      # included, so the transcript is still written; this step's timeout only
+      # backs that up. The agent's writes are its commits and the two files in
+      # the output directory.
       - name: Implement
-        id: claude
+        id: implement
         if: env.TICKET != ''
         timeout-minutes: 40
-        uses: anthropics/claude-code-action@v1
-        with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # The action's default bot_id (41898282) is github-actions[bot]'s, so
-          # commits would be attributed to it. 209825114 is claude[bot]'s.
-          bot_id: "209825114"
-          bot_name: "claude[bot]"
-          # A chained run is started by this workflow's GITHUB_TOKEN, so its
-          # actor is github-actions[bot], and the action refuses bot actors it
-          # isn't told about (run 45790968361 on the test target repo).
-          allowed_bots: "github-actions[bot]"
-          prompt: |
-            /factory:implementer
-            Ticket: #${{ env.TICKET }}
-            Run directory: ${{ env.RUN_DIR }}/
-            ${{ env.PR_NUMBER != '' && format('Open PR: #{0}', env.PR_NUMBER) || 'Open PR: none' }}
-          # allowed_bots turns off the action's default auto permission mode
-          # (§13 item 14), so the tools the work needs are allowed here: the
-          # file tools, skills and sub-agents, and all of Bash, since the
-          # `## Checks` commands are the target repo's own. The agent still
-          # holds no token it could push or post with.
-          claude_args: >-
-            --model claude-opus-5-5
-            --plugin-dir ${{ runner.temp }}/factory
-            --add-dir ${{ runner.temp }}/factory
-            --append-system-prompt-file ${{ runner.temp }}/factory/system.md
-            --allowedTools "Read,Glob,Grep,Edit,MultiEdit,Write,Bash,Skill,Agent,Task,TodoWrite"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: '"$FACTORY_NODE" "$FACTORY/node_modules/tsx/dist/cli.mjs" "$FACTORY/src/implementer/main.ts"'
 
       # Read before anything else can fail, so report-failure can tell an
       # expired or revoked Claude token from any other breakage.
       - name: Check for a rejected Claude token
         id: auth
-        if: always() && env.TICKET != '' && steps.claude.outcome != 'skipped'
+        if: always() && env.TICKET != '' && steps.implement.outcome != 'skipped'
         env:
-          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file || format('{0}/claude-execution-output.json', runner.temp) }}
+          EXECUTION_FILE: ${{ runner.temp }}/claude-execution-output.json
         run: |
           if "$FACTORY/scripts/implementer/auth-failed" "$EXECUTION_FILE"; then
             echo "failed=true" >> "$GITHUB_OUTPUT"
@@ -310,13 +293,14 @@ jobs:
       # A run that ended on the usage limit is re-queued, not failed (§10).
       # The step fails the job whatever the agent step's own outcome, so
       # nothing below can push partial work or chain; report-failure moves the
-      # ticket back to `agent:ready`. CLAUDE_CODE_RETRY_WATCHDOG stays unset,
-      # so the agent fails fast at the limit rather than waiting out the reset.
+      # ticket back to `agent:ready`. CLAUDE_CODE_RETRY_WATCHDOG is never
+      # passed into the sandbox, so the agent fails fast at the limit rather
+      # than waiting out the reset.
       - name: Check for the usage limit
         id: usage
-        if: always() && env.TICKET != '' && steps.claude.outcome != 'skipped'
+        if: always() && env.TICKET != '' && steps.implement.outcome != 'skipped'
         env:
-          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file || format('{0}/claude-execution-output.json', runner.temp) }}
+          EXECUTION_FILE: ${{ runner.temp }}/claude-execution-output.json
         run: |
           if "$FACTORY/scripts/usage-limited" "$EXECUTION_FILE"; then
             echo "limited=true" >> "$GITHUB_OUTPUT"
@@ -335,7 +319,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ! outcome="$("$FACTORY/scripts/implementer/read-outcome" "$RUN_DIR/outcome.json" "$RUNNER_TEMP/agent-comment.md")"; then
+          if ! outcome="$("$FACTORY/scripts/implementer/read-outcome" "$OUT_DIR/outcome.json" "$RUNNER_TEMP/agent-comment.md")"; then
             echo "::error::The outcome file is missing or malformed."
             exit 1
           fi
@@ -355,7 +339,7 @@ jobs:
             fi
           fi
           if [ "$route" = "done" ]; then
-            "$FACTORY/scripts/implementer/check-pr-body" "$RUN_DIR/pr-body.md" "$TICKET"
+            "$FACTORY/scripts/implementer/check-pr-body" "$OUT_DIR/pr-body.md" "$TICKET"
             if [ "$(git rev-parse --abbrev-ref HEAD)" != "$BRANCH" ]; then
               echo "::error::The agent left branch $BRANCH."
               exit 1
@@ -364,12 +348,14 @@ jobs:
               echo "::error::Outcome is 'done' but the agent made no commits."
               exit 1
             fi
-            forbidden="$(git diff --name-only "$BASE_SHA" HEAD | grep -E "^(\.github/workflows/|\.github/actions/factory-setup/|$RUN_DIR/)" || true)"
+            forbidden="$(git diff --name-only "$BASE_SHA" HEAD | grep -E "^(\.github/workflows/|\.github/actions/factory-setup/|$RUN_DIR/|$OUT_DIR/)" || true)"
             if [ -n "$forbidden" ]; then
               echo "::error::The agent committed files it must never touch: $forbidden"
               exit 1
             fi
-            if [ -n "$(git status --porcelain)" ]; then
+            # Not into submodules: a nested repo's config is the agent's, and
+            # git would run its fsmonitor here, with this step's token.
+            if [ -n "$(git status --porcelain --ignore-submodules=all)" ]; then
               echo "::warning::Uncommitted changes left by the agent are not pushed."
             fi
           fi
@@ -431,7 +417,7 @@ jobs:
           git push "$remote" "HEAD:refs/heads/$BRANCH"
 
           title="$(GH_TOKEN="$GITHUB_TOKEN_FOR_READS" gh issue view "$TICKET" --json title --jq .title)"
-          { cat "$RUN_DIR/pr-body.md"; printf '\n\n---\n\nRun: %s\n' "$RUN_URL"; } > "$RUNNER_TEMP/pr-body.md"
+          { cat "$OUT_DIR/pr-body.md"; printf '\n\n---\n\nRun: %s\n' "$RUN_URL"; } > "$RUNNER_TEMP/pr-body.md"
           if [ -n "$PR_NUMBER" ]; then
             # Same PR: the body is rewritten in full, the title follows the ticket.
             GH_TOKEN="$token" gh pr edit "$PR_NUMBER" \
@@ -496,12 +482,12 @@ jobs:
       # still marks the ticket.
       - name: Upload the transcript
         id: transcript
-        if: always() && env.TICKET != '' && steps.claude.outcome != 'skipped'
+        if: always() && env.TICKET != '' && steps.implement.outcome != 'skipped'
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: implementer-transcript-${{ github.run_attempt }}
-          path: ${{ steps.claude.outputs.execution_file || format('{0}/claude-execution-output.json', runner.temp) }}
+          path: ${{ runner.temp }}/claude-execution-output.json
           retention-days: 14
           if-no-files-found: ignore
 
@@ -511,7 +497,7 @@ jobs:
       # lose the trace and nothing else; the job summary says which. The
       # outcome is the summary's, as a score. Only this step holds the keys.
       - name: Trace the run in Langfuse
-        if: always() && env.TICKET != '' && steps.claude.outcome != 'skipped'
+        if: always() && env.TICKET != '' && steps.implement.outcome != 'skipped'
         continue-on-error: true
         # Inside the margin the agent step's timeout leaves the job (§13 item 16).
         timeout-minutes: 2
@@ -519,14 +505,14 @@ jobs:
           LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
           LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
           FACTORY_SHA: ${{ job.workflow_sha }}
-          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file || format('{0}/claude-execution-output.json', runner.temp) }}
+          EXECUTION_FILE: ${{ runner.temp }}/claude-execution-output.json
           JOB_STATUS: ${{ job.status }}
           ROUTE: ${{ steps.outcome.outputs.route }}
           USAGE_LIMITED: ${{ steps.usage.outputs.limited }}
         run: |
           outcome="$("$FACTORY/scripts/langfuse/outcome" implementer "$USAGE_LIMITED" "$JOB_STATUS" "$ROUTE")"
           pr="${PR_URL:+${PR_URL##*/}}"
-          "$FACTORY/scripts/run-summary" --skills implementer "$RUN_DIR/outcome.json" "$FACTORY" "$FACTORY_SHA" "${BASE_SHA:-HEAD}" "$EXECUTION_FILE" \
+          "$FACTORY/scripts/run-summary" --skills implementer "$OUT_DIR/outcome.json" "$FACTORY" "$FACTORY_SHA" "${BASE_SHA:-HEAD}" "$EXECUTION_FILE" \
             > "$RUNNER_TEMP/skills.txt" || : > "$RUNNER_TEMP/skills.txt"
           jq -n --rawfile skills "$RUNNER_TEMP/skills.txt" \
             --arg repo "$GH_REPO" --arg ticket "$TICKET" --arg pr "${pr:-${PR_NUMBER:-}}" \
@@ -547,7 +533,7 @@ jobs:
         if: always() && env.TICKET != ''
         env:
           FACTORY_SHA: ${{ job.workflow_sha }}
-          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file || format('{0}/claude-execution-output.json', runner.temp) }}
+          EXECUTION_FILE: ${{ runner.temp }}/claude-execution-output.json
           JOB_STATUS: ${{ job.status }}
           ROUTE: ${{ steps.outcome.outputs.route }}
           USAGE_LIMITED: ${{ steps.usage.outputs.limited }}
@@ -578,7 +564,7 @@ jobs:
             echo "- **Chained:** ${CHAINED:-no: the run did not end in \`done\` or \`needs-human\`, or broke after}"
             "$FACTORY/scripts/run-figures" "$EXECUTION_FILE" \
               || echo "- **Turns, tokens and cost:** could not be read"
-            "$FACTORY/scripts/run-summary" implementer "$RUN_DIR/outcome.json" "$FACTORY" "$FACTORY_SHA" "${BASE_SHA:-HEAD}" "$EXECUTION_FILE" \
+            "$FACTORY/scripts/run-summary" implementer "$OUT_DIR/outcome.json" "$FACTORY" "$FACTORY_SHA" "${BASE_SHA:-HEAD}" "$EXECUTION_FILE" \
               || echo "- **Skills, ticket class and unrelated issues:** could not be read"
             if [ -n "$ARTIFACT_URL" ]; then
               echo "- **Transcript:** [$ARTIFACT_NAME]($ARTIFACT_URL), kept 14 days; the factory's \`scripts/run-report $GH_REPO $GITHUB_RUN_ID\` digests it"

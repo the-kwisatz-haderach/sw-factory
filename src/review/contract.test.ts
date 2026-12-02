@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { OUT_DIR, RUN_DIR } from "./session.ts";
+import { OUT_DIR, RUN_DIR } from "../run-dirs.ts";
 
 const root = resolve(import.meta.dirname, "../..");
 const skill = readFileSync(resolve(root, "skills/review/SKILL.md"), "utf8");

@@ -267,12 +267,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The sandbox's toolchain, outside the agent: Node for the entrypoint
-      # (pinned in the plugin's package-lock.json), the Claude Code CLI it runs,
-      # and Bubblewrap. Ubuntu 24.04 blocks unprivileged user namespaces with
-      # AppArmor, so bwrap gets a profile that allows them; Sandcastle refuses
-      # to run unsandboxed rather than fall back. No factory-setup: the review
-      # runs no code from the PR.
+      # The sandbox's toolchain, outside the agent: Node for the entrypoint,
+      # then scripts/setup-sandbox (the entrypoint's packages, the Claude Code
+      # CLI and Bubblewrap). No factory-setup: the review runs no code from
+      # the PR.
       - name: Set up Node
         if: env.REVIEW == 'true'
         uses: actions/setup-node@v4
@@ -281,15 +279,7 @@ jobs:
 
       - name: Set up the sandbox
         if: env.REVIEW == 'true'
-        env:
-          CLAUDE_CODE_VERSION: 2.1.334
-        run: |
-          npm ci --prefix "$FACTORY" --no-audit --no-fund
-          npm install --global --no-audit --no-fund "@anthropic-ai/claude-code@$CLAUDE_CODE_VERSION"
-          sudo apt-get install -y -q bubblewrap > /dev/null
-          printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap %s flags=(unconfined) {\n  userns,\n}\n' "$(command -v bwrap)" \
-            | sudo tee /etc/apparmor.d/bwrap > /dev/null
-          sudo apparmor_parser -r /etc/apparmor.d/bwrap
+        run: '"$FACTORY/scripts/setup-sandbox" "$FACTORY"'
 
       # The entrypoint (src/review/main.ts) prepares what the agent reads, from
       # the base branch's config so the PR can't rewrite the standards it is

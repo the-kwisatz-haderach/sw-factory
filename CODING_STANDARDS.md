@@ -11,7 +11,7 @@ Read during review. The mechanical rules (shebangs, usage headers, strict mode, 
 
 ## TypeScript entrypoints
 
-- **Act in the entrypoint; keep what the orchestrator alone sees in YAML.** A task with an entrypoint (`src/<task>/main.ts`, today only review) runs its in-run logic there: preparing the agent's inputs and running the session. Triggers, the gate, concurrency, the daily cap, job timeouts, `report-failure` and the writes with elevated permissions stay in the workflow (ADR 0001).
+- **Act in the entrypoint; keep what the orchestrator alone sees in YAML.** A task with an entrypoint (`src/<task>/main.ts`: the implementer and review) runs its in-run logic there: preparing the agent's inputs and running the session. Triggers, the gate, concurrency, the daily cap, job timeouts, `report-failure` and the writes with elevated permissions stay in the workflow (ADR 0001).
 - **Sandcastle lives in `src/agent-session.ts` and nowhere else**, pinned to an exact version. Any other module that needs the agent session calls that module.
 - **The sandbox gets the model token and nothing else.** No GitHub token, no OIDC variable and no Langfuse key is passed into the sandbox's environment. A path the agent must not write is mounted read-only rather than ruled out by a prompt or a tool list.
 - **Tests:** `node:test`, next to the module (`<name>.test.ts`), at the module's interface, with literal expected values, as for scripts. A module that only adapts a library (`agent-session.ts`) is proved by a live run and recorded in `docs/factory-design.md` §13, not mocked.
@@ -20,7 +20,7 @@ Read during review. The mechanical rules (shebangs, usage headers, strict mode, 
 ## Workflows
 
 - **Comments say why**: the constraint, the failure it prevents, or the spec section it implements. Every step in `implementer.yml` and `review.yml` is the model.
-- **The agent step holds no token it could misuse.** No job-level `GH_TOKEN`; each bookkeeping step sets its own, and nothing is pushed until the agent's outcome has been checked. Under `claude-code-action` this holds only by convention, since the agent can read the runner's processes (§13 item 18). A sandboxed session makes it hold by construction.
+- **The agent step holds no token it could misuse.** No job-level `GH_TOKEN`; each bookkeeping step sets its own, and nothing is pushed until the agent's outcome has been checked. The sandboxed session makes it hold by construction: the agent sees no runner process (§13 item 18). Git in a step after the session treats the checkout as the agent's: don't let it recurse into submodules, whose config the agent wrote.
 
 ## Skills
 
