@@ -3,6 +3,8 @@
 # factory's reusable workflows, so changing them never means touching this file.
 # To override the `allowlist` input, override it on both jobs with the same
 # value: review counts rework rounds from the implementer's owners.
+# To opt out of the architecture scan, delete the `architecture-scan` job; the
+# 03:00 cron then starts nothing.
 name: factory
 
 on:
@@ -12,7 +14,8 @@ on:
   pull_request:
     types: [opened, synchronize, closed]
   # Chaining (no inputs), review's backstop (pr only) and rework after a
-  # failed review (all three).
+  # failed review (all three), all by github-actions[bot]; and an
+  # architecture scan, run by hand with no inputs.
   workflow_dispatch:
     inputs:
       ticket:
@@ -28,6 +31,9 @@ on:
   # review re-reviews every open agent PR whose head has no verdict.
   schedule:
     - cron: "0 2 * * *"
+    # The architecture scan, every other day (two days running after a
+    # 31-day month).
+    - cron: "0 3 */2 * *"
 
 jobs:
   implementer:
@@ -54,6 +60,17 @@ jobs:
       statuses: write
       actions: write
       id-token: write
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      # Optional: without them, runs aren't traced in Langfuse.
+      LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+      LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+
+  architecture-scan:
+    uses: the-kwisatz-haderach/sw-factory/.github/workflows/architecture-scan.yml@main
+    permissions:
+      contents: read
+      issues: write
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       # Optional: without them, runs aren't traced in Langfuse.

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Usage: gate <owner/repo>
+# Decides whether an architecture scan runs (docs/factory-design.md §8a): it
+# doesn't while any open issue carries `architecture-candidate`, whatever its
+# `agent:` label, or none, so at most two candidates are ever open. Prints
+# one JSON object, {action: "proceed" | "skip", reason}. Reads the issues
+# with gh, so GH_TOKEN must allow reading them. Fails if they can't be read:
+# a gate that can't see the candidates mustn't scan.
+set -euo pipefail
+repo="${1:?usage: gate <owner/repo>}"
+open="$(gh issue list -R "$repo" --state open --label architecture-candidate --limit 100 --json number)"
+jq -c '
+  map("#\(.number)") as $open
+  | if $open == [] then {action: "proceed", reason: "No architecture candidate is open."}
+    elif ($open | length) == 1 then {action: "skip", reason: "\($open[0]) is an open architecture candidate."}
+    else {action: "skip", reason: "\($open | join(", ")) are open architecture candidates."}
+    end' <<< "$open"

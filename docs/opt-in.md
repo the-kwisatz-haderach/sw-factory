@@ -58,6 +58,12 @@ The script doesn't touch branch protection, rulesets or required checks, and cre
 
 It leaves the `agent:` labels (tickets may carry them) and the App installation alone, and says so. Like opting in, it takes two runs: run it, merge the PR, run it again.
 
+### Opting out of the architecture scan only
+
+The stub's `architecture-scan` job scans the repo every other day and files up to two **architecture candidates**, labelled `architecture-candidate` and `agent:needs-human` ([§8a of the spec](factory-design.md#8a-task-architecture-scan)). To keep the rest of the factory without it, delete that job from the repo's `.github/workflows/factory.yml`. There is no other switch. The stub then no longer matches the factory's, so `scripts/opt-in` reports it as outdated and offers a PR that puts the job back: don't merge that one.
+
+To scan by hand, run the `factory` workflow from the Actions tab (or `gh workflow run factory.yml -R <owner/repo>`) with every input empty. The first filing creates the `architecture-candidate` label if the repo doesn't have it.
+
 ## Rotating the credentials
 
 The Claude token and the board PAT expire on one shared date, the factory repo's `CREDENTIALS_EXPIRE_ON` variable. A monthly workflow opens a "Rotate credentials" issue at least 30 days ahead. To rotate:

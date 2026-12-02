@@ -20,4 +20,24 @@ expect_output "needs-info maps to agent:needs-human" "\`agent:needs-human\`" row
 expect_output "ready-for-agent maps to agent:ready" "\`agent:ready\`" row ready-for-agent
 expect_output "ready-for-human maps to agent:needs-human" "\`agent:needs-human\`" row ready-for-human
 expect_output "wontfix closes as not planned" "_(close the issue as \"not planned\"; no label)_" row wontfix
+
+# The stub opt-in installs: the architecture scan is a job of its own, on its
+# own schedule, which deleting the job opts out of (docs/opt-in.md).
+stub="$root/templates/factory.yml"
+stub_job() { awk -v key="  $1:" '/^  [a-z-]+:$/ { in_job = ($0 == key) } in_job' "$stub"; }
+scan="$(stub_job architecture-scan)"
+expect_output "the stub's architecture-scan job calls the scan workflow" \
+  "    uses: the-kwisatz-haderach/sw-factory/.github/workflows/architecture-scan.yml@main" \
+  grep -E '^    uses:' <<< "$scan"
+expect_output "the scan job may read the code and write issues, nothing else" "contents: read
+issues: write" \
+  sh -c "awk '/^    permissions:$/ { p = 1; next } p && /^    [a-z]/ { p = 0 } p' | sed 's/^ *//'" <<< "$scan"
+expect_output "the scan job forwards the token and the optional Langfuse keys" \
+  "CLAUDE_CODE_OAUTH_TOKEN LANGFUSE_PUBLIC_KEY LANGFUSE_SECRET_KEY" \
+  sh -c "awk '/^    secrets:$/ { s = 1; next } s && /^      [A-Z_]+:/ { sub(/:.*/, \"\"); sub(/^ */, \"\"); print }' | paste -sd' ' -" <<< "$scan"
+expect_output "the stub's schedules: the daily backstop, and the scan every other day" '"0 2 * * *"
+"0 3 */2 * *"' \
+  sh -c "awk '/^  schedule:$/ { s = 1; next } s && /^ *#/ { next } s && /^    - cron:/ { sub(/^    - cron: */, \"\"); print; next } s { exit }' '$stub'"
+expect_status "the stub still lets a manual dispatch through (it starts a scan)" 0 \
+  grep -qE '^  workflow_dispatch:$' "$stub"
 finish
