@@ -4,7 +4,7 @@
 // timeouts and the filing with GITHUB_TOKEN stay in the workflow.
 //
 // Usage:
-//   node "$FACTORY/node_modules/tsx/dist/cli.mjs" "$FACTORY/src/architecture-scan/main.ts"
+//   "$FACTORY/node_modules/.bin/tsx" "$FACTORY/src/architecture-scan/main.ts"
 //     In the scan job, from the target repo's checkout of its default branch.
 //     Reads RUNNER_TEMP, CLAUDE_CODE_OAUTH_TOKEN, GH_REPO and GH_TOKEN (the
 //     job's GITHUB_TOKEN, to read the closed candidates). Leaves the candidates

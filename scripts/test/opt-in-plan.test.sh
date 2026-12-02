@@ -60,6 +60,15 @@ wait" decide '.files.stub = "outdated"'
 expect_output "a triage mapping that isn't the factory's gets a PR" "do open-pr
 wait" decide '.files.triage = "outdated"'
 expect_output "a current triage mapping needs nothing" "" decide '.files.triage = "current"'
+# Deleting the stub's architecture-scan job opts out of the scan alone
+# (docs/opt-in.md): opt-in must not offer to put it back.
+expect_output "a stub without the scan job needs nothing" "" decide '.files.stub = "current-without-scan"'
+expect_output "check: a stub without the scan job passes" "" decide '.mode = "check" | .files.stub = "current-without-scan"'
+expect_output "a stub without the scan job is reported as such" \
+  "The stub is current on the default branch, without the architecture scan." \
+  sh -c "jq -c '.files.stub = \"current-without-scan\"' | '$plan' | jq -r 'select(.reason | startswith(\"The stub\")) | .reason'" <<<"$opted_in"
+expect_output "a stub without the scan job and an outdated triage mapping: the PR carries the mapping only" '["triage"]' \
+  files_of '.files.stub = "current-without-scan" | .files.triage = "outdated"'
 expect_output "an open PR with the current files: waits for its merge" "wait
 wait" decide '.files.stub = "absent" | .repo.topic = false | .pr = {"number": 7, "current": true}'
 expect_output "the wait names the PR" "Merge PR #7 (\"Opt in to the factory\"), then run again." \

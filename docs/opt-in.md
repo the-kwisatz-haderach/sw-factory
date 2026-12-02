@@ -60,7 +60,7 @@ It leaves the `agent:` labels (tickets may carry them) and the App installation 
 
 ### Opting out of the architecture scan only
 
-The stub's `architecture-scan` job scans the repo every other day and files up to two **architecture candidates**, labelled `architecture-candidate` and `agent:needs-human` ([§8a of the spec](factory-design.md#8a-task-architecture-scan)). To keep the rest of the factory without it, delete that job from the repo's `.github/workflows/factory.yml`. There is no other switch. The stub then no longer matches the factory's, so `scripts/opt-in` reports it as outdated and offers a PR that puts the job back: don't merge that one.
+The stub's `architecture-scan` job scans the repo every other day and files up to two **architecture candidates**, labelled `architecture-candidate` and `agent:needs-human` ([§8a of the spec](factory-design.md#8a-task-architecture-scan)). To keep the rest of the factory without it, delete that job from the repo's `.github/workflows/factory.yml`. There is no other switch. `scripts/opt-in` (and `--check`) then reports the stub as current, without the architecture scan, and never offers to put the job back; the scan's cron and its comment may go too. Only when the factory's stub itself changes does `scripts/opt-in` open a PR with the whole new stub, scan job included: delete the job on that PR's branch before merging it, and the PR still counts as current.
 
 To scan by hand, run the `factory` workflow from the Actions tab (or `gh workflow run factory.yml -R <owner/repo>`) with every input empty. The first filing creates the `architecture-candidate` label if the repo doesn't have it.
 

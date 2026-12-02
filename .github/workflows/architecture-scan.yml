@@ -109,6 +109,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # Its own step, before the session, so the trace and the job summary
+      # have it even when the scan step fails or times out: their "Scanned"
+      # line, and the commit whose skills (a target repo's own) the agent
+      # could load, for which version of each ran (§11).
       - name: Record the scanned commit
         if: env.SCAN == 'true'
         run: echo "SCAN_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
@@ -157,14 +161,33 @@ jobs:
             exit 1
           fi
 
-      # Counts only in the log and the summary.
+      # Files the planned issues (§8a), after the session and the usage check
+      # passed, so a broken scan files nothing. `to-file` refuses a plan with
+      # any labels but `architecture-candidate` and `agent:needs-human`
+      # before a single issue is filed. GITHUB_TOKEN's events start no
+      # workflow run, so a filed candidate never starts the implementer.
+      # Opt-in creates only the `agent:` labels, so the candidate label is
+      # made here on first use. The log and the job summary get the count
+      # only: they may be read more widely than the issues.
       - name: File the architecture candidates
         id: file
         if: env.SCAN == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          "$FACTORY/scripts/architecture-scan/file" "$GH_REPO" "$RUNNER_TEMP/planned-issues.json" | tee "$RUNNER_TEMP/filed.txt"
+          decision="$("$FACTORY/scripts/architecture-scan/to-file" "$RUNNER_TEMP/planned-issues.json")"
+          if [ "$(jq '.issues | length' <<< "$decision")" -gt 0 ]; then
+            if ! gh label list --search architecture-candidate --limit 100 --json name \
+              | jq -e 'any(.[]; .name == "architecture-candidate")' > /dev/null; then
+              gh label create architecture-candidate --color 5319e7 \
+                --description "Filed by the architecture scan: grill it, then add agent:ready" > /dev/null
+            fi
+            while IFS= read -r issue; do
+              jq -r .body <<< "$issue" | gh issue create --title "$(jq -r .title <<< "$issue")" \
+                --label "$(jq -r '.labels | join(",")' <<< "$issue")" --body-file - > /dev/null
+            done < <(jq -c '.issues[]' <<< "$decision")
+          fi
+          jq -r .summary <<< "$decision" | tee "$RUNNER_TEMP/filed.txt"
 
       # The transcript, for seeing what the agent did (§11); `scripts/run-report`
       # digests it. A missing file is tolerated. It, the trace and the job

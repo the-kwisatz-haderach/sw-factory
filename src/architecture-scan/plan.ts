@@ -28,7 +28,13 @@ interface Candidate {
   readonly open_questions: readonly string[];
 }
 
-const LABELS = ["architecture-candidate", "agent:needs-human"];
+/**
+ * Marks an issue as the scan's: the gate, the prep and the filing step find
+ * or make it by this name (filing-contract.test.ts pins them together).
+ */
+export const CANDIDATE_LABEL = "architecture-candidate";
+
+const LABELS = [CANDIDATE_LABEL, "agent:needs-human"];
 /** At most this many are filed per scan, so the owner is never flooded. */
 const MAX_ISSUES = 2;
 /** GitHub's limit on an issue title. */

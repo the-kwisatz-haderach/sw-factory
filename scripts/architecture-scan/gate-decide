@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Usage: gate-decide < <open-candidates.json>
+# Decides whether an architecture scan runs (docs/factory-design.md §8a): it
+# doesn't while any architecture candidate is open, whatever its `agent:`
+# label, or none, so at most two candidates are ever open. Reads the open
+# candidates on stdin, as `gh issue list --json number` prints them (`gate`
+# asks GitHub for them). Prints one JSON object, {action: "proceed" | "skip",
+# reason}. Exits 1 if stdin isn't a list of issues: a gate that can't see the
+# candidates mustn't scan.
+set -euo pipefail
+jq -cs '
+  if length != 1 or (.[0] | type) != "array" or any(.[0][]; (.number | type) != "number")
+  then error("not a list of issues") else .[0] end
+  | map("#\(.number)") as $open
+  | if $open == [] then {action: "proceed", reason: "No architecture candidate is open."}
+    elif ($open | length) == 1 then {action: "skip", reason: "\($open[0]) is an open architecture candidate."}
+    else {action: "skip", reason: "\($open | join(", ")) are open architecture candidates."}
+    end' 2>/dev/null || exit 1

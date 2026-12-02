@@ -7,6 +7,7 @@
 // CI, the owner's in a dry run. None of it reaches the sandbox.
 import { mkdir, rm } from "node:fs/promises";
 import { exec } from "../exec.ts";
+import { CANDIDATE_LABEL } from "./plan.ts";
 
 export interface PrepareOptions {
   /** The target repo's checkout of its default branch. */
@@ -61,7 +62,7 @@ async function readClosedCandidates(o: PrepareOptions): Promise<ClosedCandidate[
   // sorted here. At most two are filed every other day: a few hundred a year.
   const listed = JSON.parse(
     await exec(o.repoDir, "gh", [
-      "issue", "list", "--repo", o.repo, "--label", "architecture-candidate", "--state", "closed",
+      "issue", "list", "--repo", o.repo, "--label", CANDIDATE_LABEL, "--state", "closed",
       "--limit", "1000", "--json", "number,title,stateReason,closedAt",
     ]),
   ) as ListedIssue[];

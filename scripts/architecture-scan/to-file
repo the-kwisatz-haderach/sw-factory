@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Usage: to-file <planned-issues.json>
+# Decides what the scan's filing step files (docs/factory-design.md §8a), from
+# the issues the entrypoint planned (src/architecture-scan/plan.ts). Prints
+# one JSON object, {issues: [{title, body, labels}], summary}: the issues to
+# file, in order, and the line for the log and the job summary once they are
+# filed. The summary gives the count only, since the job summary may be read
+# more widely than the issues. The workflow step makes the GitHub calls.
+#
+# <planned-issues.json> is a JSON list of {title, body, labels}. Each issue's
+# labels must be exactly `architecture-candidate` and `agent:needs-human`;
+# anything else is refused (exit 2), so not a single issue is filed.
+set -euo pipefail
+planned="${1:?usage: to-file <planned-issues.json>}"
+
+jq -ce '
+  if type == "array"
+    and all(.[]; type == "object"
+      and (.title | type == "string" and . != "")
+      and (.body | type == "string")
+      and .labels == ["architecture-candidate", "agent:needs-human"])
+  then {
+    issues: map({title, body, labels}),
+    summary: (length as $n
+      | if $n == 0 then "No architecture candidate worth filing: 0 issues filed."
+        elif $n == 1 then "Filed 1 architecture candidate."
+        else "Filed \($n) architecture candidates." end)
+  }
+  else error("not a plan") end
+' "$planned" 2> /dev/null \
+  || { echo "$planned is not a list of planned architecture candidates." >&2; exit 2; }
