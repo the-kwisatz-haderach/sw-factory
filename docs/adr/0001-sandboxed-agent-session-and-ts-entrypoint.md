@@ -5,6 +5,8 @@ status: proposed
 
 Each task's agent session runs inside a `bwrap()` sandbox (via `@ai-hero/sandcastle`) on the GitHub-hosted runner. The sandbox holds only the model token, and the in-run task logic moves out of workflow YAML into one TypeScript entrypoint per task. GitHub Actions stays the orchestrator. We want two things: an agent that cannot reach the runner's credentials (the OIDC request variables, from which a `claude[bot]` token can be minted), and task logic that can run and be tested outside Actions, including dry runs on the owner's machine.
 
+The first want is not hypothetical. Under `claude-code-action`, the agent session can read the job's OIDC credentials from a process above it in the runner, and the action's subprocess scrub doesn't stop it ([#42](https://github.com/the-kwisatz-haderach/sw-factory/issues/42), §13 item 18). So the sandbox must keep the runner's processes out of the agent's view, not only clear the agent's environment.
+
 ## Considered options
 
 - **Keep `claude-code-action`.** Rejected: once a sandbox runs the agent, the action has no job left. The host already mints the `claude[bot]` token itself (`scripts/implementer/claude-app-token`), and the action's actor check only got in the way of chaining.
