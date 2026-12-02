@@ -31,3 +31,11 @@ _Avoid_: prompt, task instructions, base rules
 **Factory skill**:
 A general-purpose skill the factory ships to every run, used at fixed points of a task. A target repo's own skill of the same name replaces it.
 _Avoid_: base skill, shared skill, global skill
+
+**Sandbox**:
+The isolated environment, inside the runner, where the agent works during a run. It holds only the credentials it is explicitly given, never the runner's own, so the agent can't write to the git host or the ticket tracker.
+_Avoid_: container, jail, VM
+
+**Agent session**:
+The part of a run where the agent works inside the sandbox, as opposed to the run's deterministic steps on the runner, which claim, push, post and label.
+_Avoid_: agent step, Claude step

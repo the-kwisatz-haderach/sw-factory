@@ -150,15 +150,18 @@ expect_output "a call the run never answered ends where it began, as a warning" 
 
 # Full content, but no single field over 400,000 characters, so every span
 # fits a request.
-big="$(head -c 400010 /dev/zero | tr '\0' 'x')"
-jq --arg big "$big" '.[4].message.content[0].content = $big' "$tmp/run.json" > "$tmp/big.json"
+# The big strings come from files: Linux caps one argument at 128 KiB, so
+# `jq --arg` with 400,000 characters fails there (not on macOS).
+head -c 400010 /dev/zero | tr '\0' 'x' > "$tmp/big.txt"
+head -c 390000 "$tmp/big.txt" > "$tmp/big-390k.txt"
+jq --rawfile big "$tmp/big.txt" '.[4].message.content[0].content = $big' "$tmp/run.json" > "$tmp/big.json"
 "$payloads" "$tmp/big.json" "$tmp/attrs.json" > "$tmp/big.ndjson" 2> /dev/null
 expect_output "a huge field is cut, and says how long it was" \
   "400048 … [cut by the factory: 400010 characters in all]" \
   bash -c "$(declare -f spans attr); spans '$tmp/big.ndjson' | jq -c 'select(.name == \"Bash\")' | attr langfuse.observation.output | jq -Rr '\"\(length) \(.[400000:])\"'"
 
 # Twelve 390,000-character results: about 4.7 MB, over one request's budget.
-jq -n --arg big "${big:0:390000}" '
+jq -n --rawfile big "$tmp/big-390k.txt" '
   [ {type: "assistant", timestamp: "2026-11-27T10:41:41.000Z", parent_tool_use_id: null,
      message: {id: "msg_A", model: "m", usage: {}, content: [range(12) | {type: "tool_use", id: "t\(.)", name: "Read", input: {}}]}} ]
   + [ range(12) | {type: "user", timestamp: "2026-11-27T10:41:42.000Z", parent_tool_use_id: null,
