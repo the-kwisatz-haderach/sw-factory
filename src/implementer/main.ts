@@ -1,9 +1,10 @@
 // The implementer's entrypoint (docs/factory-design.md §7, ADR 0001):
 // prepares the ticket's branch and run directory, then runs the agent session
-// in a sandbox. It replaces implementer.yml's branch-prep and agent steps; the
-// triggers, the daily cap, the pick and claim, concurrency, the timeouts, the
-// outcome checks, the push and `report-failure` stay in the workflow, which
-// alone can see them or holds the tokens for them.
+// in a sandbox. It replaces implementer.yml's branch-prep and agent steps;
+// with --route, it also decides the run's route after the session (route.ts).
+// The triggers, the daily cap, the pick and claim, concurrency, the timeouts,
+// the push and `report-failure` stay in the workflow, which alone can see
+// them or holds the tokens for them.
 //
 // Usage:
 //   node "$FACTORY/node_modules/tsx/dist/cli.mjs" "$FACTORY/src/implementer/main.ts"
@@ -15,11 +16,19 @@
 //     .factory-out/, and the transcript at
 //     $RUNNER_TEMP/claude-execution-output.json. Exits 1 if the context
 //     can't be prepared or the session fails.
+//   node … src/implementer/main.ts --route
+//     In implementer.yml's "Check the outcome" step, from the checkout, after
+//     the step has fetched the default branch's CLAUDE.md to
+//     $RUNNER_TEMP/default-claude.md. Reads TICKET, BRANCH, BASE_SHA,
+//     RUNNER_TEMP and GITHUB_OUTPUT. Writes `route` to GITHUB_OUTPUT, the
+//     agent's comment to $RUNNER_TEMP/agent-comment.md and the `## Checks`
+//     diff to $RUNNER_TEMP/checks-diff.txt, for the hand-back step. Exits 1,
+//     with an ::error:: per broken rule and no route, when the run fails.
 //   tsx src/implementer/main.ts --dry-run --repo <local clone> --ticket <n>
 //     On the owner's Mac (seatbelt, macOS 14+), under their gh login and with
 //     CLAUDE_CODE_OAUTH_TOKEN exported. Builds the ticket in a scratch clone of
 //     the local clone, from the default branch or the ticket's open PR, and
-//     prints the outcome, the commits and the PR body. It only reads GitHub:
+//     prints the route, the commits and the PR body. It only reads GitHub:
 //     nothing is pushed, posted or labelled, and the ticket isn't claimed.
 import { appendFile, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -29,6 +38,7 @@ import { runAgentSession, type SandboxKind } from "../agent-session.ts";
 import { exec } from "../exec.ts";
 import { OUT_DIR } from "../run-dirs.ts";
 import { prepareImplementerContext } from "./prepare.ts";
+import { routeRun } from "./route.ts";
 import { implementerSession } from "./session.ts";
 
 /**
@@ -103,6 +113,28 @@ async function inActions(): Promise<void> {
   });
 }
 
+async function routeInActions(): Promise<void> {
+  const ticket = issueNumber(required("TICKET"), "ticket");
+  const runnerTemp = required("RUNNER_TEMP");
+  const routed = await routeRun({
+    factoryDir: FACTORY_DIR,
+    repoDir: process.cwd(),
+    ticket,
+    branch: required("BRANCH"),
+    baseSha: required("BASE_SHA"),
+    defaultClaudeMd: join(runnerTemp, "default-claude.md"),
+  });
+  for (const warning of routed.warnings) console.log(`::warning::${warning}`);
+  if (routed.route === "failed") {
+    for (const problem of routed.problems) console.log(`::error::${problem}`);
+    process.exitCode = 1;
+    return;
+  }
+  if (routed.comment !== undefined) await writeFile(join(runnerTemp, "agent-comment.md"), `${routed.comment}\n`);
+  if (routed.checksDiff !== undefined) await writeFile(join(runnerTemp, "checks-diff.txt"), routed.checksDiff);
+  await appendFile(required("GITHUB_OUTPUT"), `route=${routed.route}\n`);
+}
+
 async function dryRun(clone: string, ticket: number): Promise<void> {
   const token = required("CLAUDE_CODE_OAUTH_TOKEN");
   const inClone = async (file: string, args: readonly string[], input?: string) =>
@@ -160,25 +192,27 @@ async function dryRun(clone: string, ticket: number): Promise<void> {
     failure = e;
   }
 
-  // What the workflow's "Check the outcome" step would read.
-  const out = join(checkout, OUT_DIR);
-  const commentPath = join(scratchDir, "agent-comment.md");
+  // The same route as the workflow's "Check the outcome" step decides; a
+  // failed session still shows what it left.
   try {
-    const outcome = (await exec(scratchDir, script("implementer/read-outcome"), [join(out, "outcome.json"), commentPath])).trim();
-    console.log(`Outcome: ${outcome}`);
-    if (outcome === "needs-human") {
-      console.log(await readFile(commentPath, "utf8"));
-    } else {
-      console.log(`Commits:\n${(await inCheckout(["log", "--oneline", `${base}..HEAD`])) || "(none: the run would fail)"}`);
-      try {
-        await exec(scratchDir, script("implementer/check-pr-body"), [join(out, "pr-body.md"), String(ticket)]);
-      } catch (e) {
-        console.log(`The PR body breaks the contract, so the run would fail: ${e instanceof Error ? e.message : e}`);
-      }
-      console.log(await readFile(join(out, "pr-body.md"), "utf8").catch(() => "(no PR body)"));
-    }
-  } catch {
-    console.log("No valid outcome file: the run would fail.");
+    const routed = await routeRun({
+      factoryDir: FACTORY_DIR,
+      repoDir: checkout,
+      ticket,
+      branch,
+      baseSha: base,
+      defaultClaudeMd,
+    });
+    console.log(`Route: ${routed.route}`);
+    for (const problem of routed.problems) console.log(`  broken: ${problem}`);
+    for (const warning of routed.warnings) console.log(`  warning: ${warning}`);
+    if (routed.comment !== undefined) console.log(routed.comment);
+    if (routed.checksDiff !== undefined) console.log(routed.checksDiff);
+    console.log(`Commits:\n${(await inCheckout(["log", "--oneline", `${base}..HEAD`])) || "(none)"}`);
+    console.log(await readFile(join(checkout, OUT_DIR, "pr-body.md"), "utf8").catch(() => "(no PR body)"));
+  } catch (e) {
+    console.log(`The route couldn't be decided: ${e instanceof Error ? e.message : e}`);
+    failure ??= e;
   }
   console.log(`Transcript: ${join(scratchDir, "claude-execution-output.json")}`);
   console.log(`Checkout: ${checkout} (remove with: rm -rf ${scratchDir})`);
@@ -187,11 +221,18 @@ async function dryRun(clone: string, ticket: number): Promise<void> {
 
 async function main(): Promise<void> {
   const { values } = parseArgs({
-    options: { "dry-run": { type: "boolean" }, repo: { type: "string" }, ticket: { type: "string" } },
+    options: {
+      "dry-run": { type: "boolean" },
+      route: { type: "boolean" },
+      repo: { type: "string" },
+      ticket: { type: "string" },
+    },
   });
   if (values["dry-run"]) {
     if (!values.repo) throw new Error("--dry-run needs --repo <local clone>.");
     await dryRun(resolve(values.repo), issueNumber(values.ticket, "ticket"));
+  } else if (values.route) {
+    await routeInActions();
   } else {
     await inActions();
   }

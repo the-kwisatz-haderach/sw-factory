@@ -24,6 +24,14 @@ _Avoid_: ticket type, category, kind
 A ticket the factory files proposing one deepening refactor in a target repo. It needs a human's decisions before it can be Ready.
 _Avoid_: architecture issue, improvement ticket, suggestion
 
+**Outcome file**:
+What the agent writes as the last act of its agent session, saying how it ended: done or stopped for a human (for an implementer run), pass or fail (for an automated review). It is the agent's claim, not yet checked.
+_Avoid_: result file, agent output, status file
+
+**Route**:
+What the factory does with a finished implementer run once it has checked the outcome file against the task contract: open the PR, hand the ticket to a human (the agent stopped, or the PR changes the checks it is judged by), or fail the run (the claim breaks the contract).
+_Avoid_: outcome (that is the agent's claim), result, decision
+
 **Review verdict**:
 An automated review's pass or fail on one commit of a PR. A fail sends the ticket back for rework, at most twice in a row before a human steps in.
 _Avoid_: approval, check result, review status

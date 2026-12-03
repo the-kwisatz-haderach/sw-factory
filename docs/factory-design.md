@@ -349,9 +349,9 @@ In order:
    - runs the `## Checks` commands
    - finishes with `factory:pr`, which writes `pr-body.md`
    - writes the **outcome file**: `done`, or `needs-human` with a question or give-up reason. It also carries the ticket class, the skills called and the unrelated issues noticed, which the job summary step (`scripts/run-summary`) writes to the job summary. The skills listed are the Skill tool calls in the transcript, each resolved to the factory commit or the target repo's override that ran; an agent list that differs is flagged, and the agent's own list is used only when the transcript can't be read
-8. **Deterministic steps act on the outcome.** The agent never touches labels.
+8. **Deterministic steps act on the outcome.** The agent never touches labels. The entrypoint's route mode (`src/implementer/route.ts`, in the "Check the outcome" step after the agent step, without a token) checks the outcome file against the task contract and decides the run's **route**: `done`, `needs-human`, `checks-changed`, or a failed run that names every rule it broke. The dry run calls the same module.
    - **`done`:**
-     - Check that `pr-body.md` contains `Closes #<n>` and the headings **Summary**, **Evidence** and **Merge Danger**. If anything is missing, the run counts as failed.
+     - Check that `pr-body.md` contains `Closes #<n>` and the headings **Summary**, **Evidence** and **Merge Danger**, that the agent is still on the ticket's branch, made at least one commit, and committed nothing under `.github/workflows/`, `.github/actions/factory-setup/`, `.factory-run/` or `.factory-out/`. If anything fails, the run counts as failed. Uncommitted changes are a warning: they are never pushed.
      - Check that the PR leaves `CLAUDE.md`'s `## Checks` section as the default branch has it, across the whole PR, not just this run's commits. If it differs, set `agent:needs-human` with the section diff and the run link, and push nothing: a retry can't pass until the change lands on the default branch or leaves the PR, whoever made it.
      - Push, then open or update the PR as `claude[bot]`, ready for review (not draft), titled with the ticket title, with the run link appended.
      - Set `agent:in-review`.
@@ -386,7 +386,7 @@ In order:
 **Reads:** the ticket thread, the PR and its review comments, and the target repo (code, `CLAUDE.md`, standards file, `GLOSSARY.md`, `docs/adr/`, its skills).
 **Writes:** ticket labels and comments, the `agent/issue-<n>` branch, the PR, and optionally `GLOSSARY.md` and ADRs.
 **Checks:** the agent runs `## Checks`. The target repo's **own PR CI is the deterministic gate**. There's no `check-command` input, and nothing depends on git hooks.
-**Dry run:** `tsx src/implementer/main.ts --dry-run --repo <local clone> --ticket <n>` builds a ticket on the owner's Mac under `seatbelt()` (macOS 14 or later), in a scratch clone, from the default branch or the ticket's open PR. It reads GitHub under the owner's `gh` login and writes nothing: no claim, push, PR or comment. It prints the outcome, the commits and the PR body, and whether the outcome checks would pass.
+**Dry run:** `tsx src/implementer/main.ts --dry-run --repo <local clone> --ticket <n>` builds a ticket on the owner's Mac under `seatbelt()` (macOS 14 or later), in a scratch clone, from the default branch or the ticket's open PR. It reads GitHub under the owner's `gh` login and writes nothing: no claim, push, PR or comment. It prints the route the workflow would take (with every broken rule), the commits and the PR body.
 
 ### 3. What does it trigger next?
 
