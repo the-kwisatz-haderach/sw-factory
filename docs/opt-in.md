@@ -35,12 +35,12 @@ Each run does only what's missing and reports what's already done, so it's safe 
 1. **Refuses** unless `CLAUDE.md` with `## Checks` is on the default branch.
 2. **Refuses** a public repo unless you pass `--allow-public`. A public repo's Actions logs, PRs and review comments are public too. It also refuses if Actions is disabled, or limited to the repo's own actions, since the stub calls the factory's workflows.
 3. Opens (or updates) the **"Opt in to the factory"** PR from `factory/opt-in`. It adds the stub (`templates/factory.yml`), plus the triage mapping if `docs/agents/triage-labels.md` exists. An outdated stub gets the same PR. A rerun resets the branch, so edits to it are lost.
-4. Creates or fixes the five `agent:` labels, with the factory's colours and descriptions.
+4. Creates or fixes the six `agent:` labels, `agent:explore` among them, with the factory's colours and descriptions. A repo opted in before explore gets `agent:explore` on the next run.
 5. Sets the secrets that are in your environment. The values go to `gh secret set` on stdin, never to disk or the command line. It **stops** if `ANTHROPIC_API_KEY` exists on the repo as a secret or variable: that key outranks the Claude token and would switch runs to API billing. Delete it yourself; the script never does.
 6. Checks that the official **Claude GitHub App** is installed on the repo. GitHub's API doesn't show App installations to a `gh` login, so the script asks you. If the App isn't installed, add the repo at <https://github.com/apps/claude/installations/new> and run again. This is the only manual step.
 7. Adds the `sw-factory-target` topic once the stub is on the default branch.
 
-The repo's open backlog appears on the Projects board at the next sweep.
+The repo's open backlog appears on the Projects board at the next sweep. The board's Status field needs an **Exploring** option (between Triage and Ready) for tickets labelled `agent:explore`; add it by hand once, or the sweep fails on them.
 
 The script doesn't touch branch protection, rulesets or required checks, and creates no other files.
 
@@ -63,6 +63,10 @@ It leaves the `agent:` labels (tickets may carry them) and the App installation 
 The stub's `architecture-scan` job scans the repo every other day and files up to two **architecture candidates**, labelled `architecture-candidate` and `agent:needs-human` ([§8a of the spec](factory-design.md#8a-task-architecture-scan)). To keep the rest of the factory without it, delete that job from the repo's `.github/workflows/factory.yml`. There is no other switch. `scripts/opt-in` (and `--check`) then reports the stub as current, without the architecture scan, and never offers to put the job back; the scan's cron and its comment may go too. Only when the factory's stub itself changes does `scripts/opt-in` open a PR with the whole new stub, scan job included: delete the job on that PR's branch before merging it, and the PR still counts as current.
 
 To scan by hand, run the `factory` workflow from the Actions tab (or `gh workflow run factory.yml -R <owner/repo>`) with every input empty. The first filing creates the `architecture-candidate` label if the repo doesn't have it.
+
+### Opting out of explore only
+
+The stub's `explore` job judges the tickets you label `agent:explore` and moves each to Ready or Needs human with a finding ([§8b of the spec](factory-design.md#8b-task-explore)). To keep the rest of the factory without it, delete that job from the repo's `.github/workflows/factory.yml`; leave the `task` input, which nothing else sets. As with the scan, `scripts/opt-in` then reports the stub as current, without explore, and never offers to put the job back, and the same goes for a stub without both jobs. When the factory's stub itself changes, delete the job again on the opt-in PR's branch before merging it. The `agent:explore` label is still created; on a repo without the job, adding it starts nothing.
 
 ## Rotating the credentials
 

@@ -4,14 +4,16 @@ here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/lib.sh"
 root="$here/../.."
 
-# The labels opt-in creates are the five the board sweep maps to a Status.
+# The labels opt-in creates are the six the board sweep maps to a Status,
+# agent:explore (Exploring) among them.
 created="$(jq -n '{mode: "apply", allow_public: false,
   repo: {private: true, actions_enabled: true, actions_allowed: "all", has_checks: true, topic: true},
   files: {stub: "current", triage: "absent"}, pr: null, labels: [],
   secrets: ["CLAUDE_CODE_OAUTH_TOKEN"], variables: [], env: [], app: "installed"}' \
   | "$root/scripts/opt-in-plan" | jq -r 'select(.action == "label") | .name' | sort)"
 board="$(grep -oE '"agent:[a-z-]+"' "$root/scripts/board/plan" | tr -d '"' | sort -u)"
-expect_output "opt-in creates the board's five agent: labels" "$board" echo "$created"
+expect_output "opt-in creates the board's six agent: labels" "$board" echo "$created"
+expect_status "opt-in creates agent:explore" 0 grep -qx 'agent:explore' <<< "$created"
 
 # The triage mapping is §5's: role → label.
 row() { grep -E "^\| \`$1\`" "$root/templates/triage-labels.md" | cut -d'|' -f3 | sed 's/^ *//; s/ *$//'; }
@@ -40,4 +42,17 @@ expect_output "the stub's schedules: the daily backstop, and the scan every othe
   sh -c "awk '/^  schedule:$/ { s = 1; next } s && /^ *#/ { next } s && /^    - cron:/ { sub(/^    - cron: */, \"\"); print; next } s { exit }' '$stub'"
 expect_status "the stub still lets a manual dispatch through (it starts a scan)" 0 \
   grep -qE '^  workflow_dispatch:$' "$stub"
+
+# Explore is a job of its own too, which deleting opts out of; it has no
+# schedule of its own (the daily backstop starts it).
+explore="$(stub_job explore)"
+expect_output "the stub's explore job calls the explore workflow" \
+  "    uses: the-kwisatz-haderach/sw-factory/.github/workflows/explore.yml@main" \
+  grep -E '^    uses:' <<< "$explore"
+expect_output "the explore job may read the code and write issues, nothing else" "contents: read
+issues: write" \
+  sh -c "awk '/^    permissions:$/ { p = 1; next } p && /^    [a-z]/ { p = 0 } p' | sed 's/^ *//'" <<< "$explore"
+expect_output "the stub says how to opt out of explore" \
+  "# To opt out of explore, delete the \`explore\` job." \
+  grep -F '# To opt out of explore' "$stub"
 finish

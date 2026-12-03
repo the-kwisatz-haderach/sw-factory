@@ -65,8 +65,9 @@ file_state() {
   fi
 }
 # stub_state <ref>: absent, or what opt-in-stub-state decides: current,
-# current-without-scan (the owner deleted the architecture-scan job) or
-# outdated.
+# current-without-explore, current-without-scan or
+# current-without-explore-and-scan (the owner deleted the explore job, the
+# architecture-scan job or both) or outdated.
 stub_state() {
   if ! fetch "$1" "$STUB_PATH" "$tmp/stub"; then echo absent
   else "$here/opt-in-stub-state" "$tmp/stub" "$STUB_TEMPLATE"
@@ -102,7 +103,7 @@ if [ "$mode" != rotate ]; then
   if [ -n "$number" ]; then
     current=true
     if [ "$mode" != opt-out ]; then
-      case "$(stub_state "$BRANCH")" in current|current-without-scan) ;; *) current=false ;; esac
+      case "$(stub_state "$BRANCH")" in current|current-without-*) ;; *) current=false ;; esac
       if [ "$triage" != absent ] && [ "$(file_state "$BRANCH" "$TRIAGE_PATH" "$TRIAGE_TEMPLATE")" != current ]; then
         current=false
       fi
@@ -197,7 +198,7 @@ act() { # <decision JSON>
     open-pr)
       reset_branch
       local body=""
-      # Not over a stub whose scan job the owner deleted (opt-in-plan).
+      # Not over a stub whose explore or scan job the owner deleted (opt-in-plan).
       if jq -e '.files | index("stub")' <<<"$decision" > /dev/null; then
         put_file "$STUB_PATH" "$STUB_TEMPLATE"
         body="$opt_in_body"$'\n\n'
