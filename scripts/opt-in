@@ -127,8 +127,8 @@ if [ "$mode" = apply ] || [ "$mode" = check ]; then
     while IFS= read -r install; do
       [ -n "$install" ] || continue
       if [ "$(jq -r .repository_selection <<<"$install")" = all ] \
-        || gh api "user/installations/$(jq -r .id <<<"$install")/repositories" --paginate \
-          --jq '.repositories[].full_name' | grep -qixF "$repo"; then
+        || grep -qixF "$repo" < <(gh api "user/installations/$(jq -r .id <<<"$install")/repositories" --paginate \
+          --jq '.repositories[].full_name'); then
         app=installed
       fi
     done < <(jq -c . <<<"$installs")

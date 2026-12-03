@@ -57,7 +57,7 @@ ticket_class() {
   esac
   if [ "$(jq -r '.new_concept // false' "$outcome")" = "true" ]; then
     label="$label, with a new or renamed concept"
-    if ! bare "$called" | grep -qx domain-modeling; then
+    if ! grep -qx domain-modeling <<< "$(bare "$called")"; then
       label="$label (but \`domain-modeling\` wasn't called)"
     fi
   fi
