@@ -14,7 +14,7 @@
 //     reads. Sets BASE_SHA for later steps before the session starts, leaves
 //     the agent's commits on the branch and its outcome file and PR body in
 //     .factory-out/, and the transcript at
-//     $RUNNER_TEMP/claude-execution-output.json. Exits 1 if the context
+//     $RUNNER_TEMP/<TRANSCRIPT_FILE>. Exits 1 if the context
 //     can't be prepared or the session fails.
 //   node … src/implementer/main.ts --route
 //     In implementer.yml's "Check the outcome" step, from the checkout, after
@@ -40,6 +40,7 @@ import { OUT_DIR } from "../run-dirs.ts";
 import { prepareImplementerContext } from "./prepare.ts";
 import { routeRun } from "./route.ts";
 import { implementerSession } from "./session.ts";
+import { TRANSCRIPT_FILE } from "../transcript.ts";
 
 /**
  * The entrypoint's budget, prep included, so the session's abort always
@@ -78,7 +79,7 @@ async function runImplementer(r: ImplementerRun): Promise<void> {
     ...implementerSession({ ticket: r.ticket, pr: r.pr }, { repoDir: r.repoDir, factoryDir: FACTORY_DIR }),
     token: r.token,
     abortAfterMs: Math.max(startedAt + BUDGET_MS - Date.now(), 1),
-    transcriptPath: join(r.scratchDir, "claude-execution-output.json"),
+    transcriptPath: join(r.scratchDir, TRANSCRIPT_FILE),
     logPath: join(r.scratchDir, "sandcastle.log"),
   });
 }
@@ -214,7 +215,7 @@ async function dryRun(clone: string, ticket: number): Promise<void> {
     console.log(`The route couldn't be decided: ${e instanceof Error ? e.message : e}`);
     failure ??= e;
   }
-  console.log(`Transcript: ${join(scratchDir, "claude-execution-output.json")}`);
+  console.log(`Transcript: ${join(scratchDir, TRANSCRIPT_FILE)}`);
   console.log(`Checkout: ${checkout} (remove with: rm -rf ${scratchDir})`);
   if (failure !== undefined) throw failure;
 }

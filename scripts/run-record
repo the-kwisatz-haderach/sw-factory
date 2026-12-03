@@ -1,0 +1,212 @@
+#!/usr/bin/env bash
+# Usage: run-record trace <task>
+#        run-record summary <task>
+# Records one agent run (docs/factory-design.md §11), whatever it ended in;
+# <task> is implementer, review or architecture-scan. Run from the target
+# repo's checkout, by each task's last two steps.
+# - trace: writes the Langfuse trace's attributes to
+#   $RUNNER_TEMP/trace-attrs.json (scripts/langfuse/payloads reads them) and
+#   sends the run with scripts/langfuse/upload, under LANGFUSE_PUBLIC_KEY and
+#   LANGFUSE_SECRET_KEY. Upload's line for the job summary goes to
+#   $RUNNER_TEMP/run-record-langfuse.md, which only this script reads.
+# - summary: prints the job summary's `### <Task> run` block.
+# Both read how the run ended the same way: the usage limit first, then the
+# job's status, then the implementer's route, review's outcome file (as the
+# post job will judge it) or whether the scan filed. The trace scores that as
+# done, needs-human, failed or usage-limited, with review's verdict.
+#
+# The facts come in as environment variables; a missing one reads as
+# `unknown`, so a run that broke early still gets its record. The contract
+# test (scripts/test/run-record-contract.test.sh) checks each workflow sets
+# the ones its task needs, listed here one line per mode and task:
+#   trace implementer: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUN_URL FACTORY_SHA EXECUTION_FILE OUT_DIR JOB_STATUS USAGE_LIMITED TICKET ROUTE PR_URL PR_NUMBER ROUND BASE_SHA
+#   trace review: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUN_URL FACTORY_SHA EXECUTION_FILE OUT_DIR JOB_STATUS USAGE_LIMITED TICKET PR_NUMBER BASE_TIP GH_TOKEN ALLOWLIST
+#   trace architecture-scan: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUN_URL FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED FILE_OUTCOME SCAN_SHA
+#   summary implementer: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE OUT_DIR JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL TICKET ROUTE PR_URL PR_NUMBER ROUND RUNS_TODAY DAILY_CAP CHAINED BASE_SHA
+#   summary review: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE OUT_DIR JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL TICKET PR_NUMBER HEAD_SHA BASE_TIP
+#   summary architecture-scan: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL FILE_OUTCOME SCAN_SHA DEFAULT_BRANCH
+# Facts that may be empty by design: USAGE_LIMITED (not limited), ROUTE (no
+# route yet), PR_URL and PR_NUMBER (no PR), ROUND (not a rework), CHAINED
+# (not chained), TICKET for review (a PR naming no ticket), ARTIFACT_URL (no
+# transcript uploaded). Review's round is counted from the ticket's history
+# (scripts/review/review-history, under GH_TOKEN), and left out if it
+# can't be read.
+#
+# Always exits 0 with a known mode and task: a failed summary would send an
+# implementer ticket to `agent:failed`. Exits 2 on an unknown one.
+set -euo pipefail
+mode="${1:-}" task="${2:-}"
+here="$(cd "$(dirname "$0")" && pwd)"
+case "$mode" in
+  trace|summary) ;;
+  *) echo "Unknown mode '$mode': trace or summary." >&2; exit 2 ;;
+esac
+case "$task" in
+  implementer|review|architecture-scan) ;;
+  *) echo "Unknown task '$task': implementer, review or architecture-scan." >&2; exit 2 ;;
+esac
+temp="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+execution="${EXECUTION_FILE:-}"
+outcome_file="${OUT_DIR:-.factory-out}/outcome.json"
+langfuse_line="$temp/run-record-langfuse.md"
+# Written by the scan's filing step: what it filed, in one line.
+filed="$temp/filed.txt"
+
+# The one reading of how the run ended, into $end: usage-limited or failed;
+# for the implementer done, needs-human or checks-changed; for review pass or
+# fail, the verdict the post job will post, with its status description in
+# $description; for the scan filed.
+read_ending() {
+  end=failed description=""
+  if [ "${USAGE_LIMITED:-}" = "true" ]; then end=usage-limited; return; fi
+  # Filed issues stay filed, whatever broke after the filing step.
+  if [ "$task" = "architecture-scan" ] && [ "${FILE_OUTCOME:-}" = "success" ] && [ -s "$filed" ]; then
+    end=filed; return
+  fi
+  if [ "${JOB_STATUS:-}" != "success" ]; then return; fi
+  case "$task" in
+    implementer)
+      case "${ROUTE:-}" in done|needs-human|checks-changed) end="$ROUTE" ;; esac
+      ;;
+    review)
+      local desc="$temp/run-record-description.txt" verdict
+      if verdict="$("$here/review/read-outcome" "$outcome_file" "$desc" 2> /dev/null)"; then
+        end="$verdict" description="$(cat "$desc")"
+      fi
+      ;;
+  esac
+}
+
+# The ending as the trace scores it: the outcome, then review's verdict.
+score() {
+  case "$end" in
+    usage-limited|failed|needs-human) echo "$end" ;;
+    checks-changed) echo "needs-human" ;;
+    done|filed) echo "done" ;;
+    pass|fail) echo "done $end" ;;
+  esac
+}
+
+# The ending as the job summary's Outcome line reads.
+outcome_line() {
+  case "$task:$end" in
+    implementer:usage-limited) echo "usage limit hit; \`agent:ready\` again for the next backstop" ;;
+    implementer:done) echo "\`done\`" ;;
+    implementer:needs-human) echo "\`needs-human\`" ;;
+    implementer:checks-changed) echo "\`needs-human\`: the branch changes \`CLAUDE.md\`'s \`## Checks\` section" ;;
+    implementer:failed) echo "\`failed\` (job ${JOB_STATUS:-unknown}${ROUTE:+, after route \`$ROUTE\`})" ;;
+    review:usage-limited) echo "usage limit hit; \`factory/review\` set to \`error\`, not a verdict" ;;
+    review:pass|review:fail) echo "review verdict \`$end\`, which the post job sets as \`factory/review\` (\"$description\")" ;;
+    review:failed)
+      if [ "${JOB_STATUS:-}" != "success" ]; then echo "\`failed\` (job ${JOB_STATUS:-unknown})"
+      else echo "\`failed\`: no valid outcome file, so the post job fails the run"
+      fi
+      ;;
+    architecture-scan:usage-limited) echo "usage limit hit; nothing filed, the next scheduled scan is the retry" ;;
+    architecture-scan:filed) head -n1 "$filed" ;;
+    architecture-scan:failed) echo "\`failed\` (job ${JOB_STATUS:-unknown}); nothing filed by this step" ;;
+  esac
+}
+
+# The commit whose `.claude/` the agent loaded, for its skills.
+base() {
+  case "$task" in
+    implementer) echo "${BASE_SHA:-HEAD}" ;;
+    review) echo "${BASE_TIP:-HEAD}" ;;
+    architecture-scan) echo "${SCAN_SHA:-HEAD}" ;;
+  esac
+}
+
+# Review's round: the failed reviews since the owner last added
+# `agent:ready`, as the rework job counts them; empty if unknown.
+review_round() {
+  [ -n "${TICKET:-}" ] && [ -n "${PR_NUMBER:-}" ] || return 0
+  local dir; dir="$(mktemp -d)"
+  if "$here/review/review-history" "$TICKET" "$PR_NUMBER" "$dir" > /dev/null 2>&1; then
+    # The second field is the failure count, whichever the decision.
+    "$here/review/rework-round" "${ALLOWLIST:-}" 0 "$dir/events.json" "$dir/statuses.json" 2> /dev/null \
+      | cut -d' ' -f2 || true
+  fi
+  rm -rf "$dir"
+}
+
+trace() {
+  local outcome verdict ticket="" pr="" round="" skills="$temp/run-record-skills.txt"
+  read -r outcome verdict <<< "$(score)" || true
+  case "$task" in
+    implementer)
+      ticket="${TICKET:-}" pr="${PR_URL:+${PR_URL##*/}}" round="${ROUND:-0}"
+      pr="${pr:-${PR_NUMBER:-}}"
+      ;;
+    review)
+      ticket="${TICKET:-}" pr="${PR_NUMBER:-}" round="$(review_round)"
+      ;;
+  esac
+  "$here/run-summary" --skills "$task" "$outcome_file" "$here/.." "${FACTORY_SHA:-}" "$(base)" "$execution" \
+    > "$skills" 2> /dev/null || : > "$skills"
+  jq -n --rawfile skills "$skills" \
+    --arg task "$task" --arg repo "${GH_REPO:-}" --arg ticket "$ticket" --arg pr "$pr" \
+    --arg run_id "${GITHUB_RUN_ID:-}" --arg run_attempt "${GITHUB_RUN_ATTEMPT:-}" --arg run_url "${RUN_URL:-}" \
+    --arg round "$round" --arg outcome "$outcome" --arg verdict "${verdict:-}" \
+    '{task: $task, repo: $repo, ticket: $ticket, pr: $pr, run_id: $run_id,
+      run_attempt: $run_attempt, run_url: $run_url, round: $round, outcome: $outcome,
+      verdict: $verdict, skills: ($skills | split("\n") | map(select(. != "")))}' > "$temp/trace-attrs.json"
+  "$here/langfuse/upload" "$execution" "$temp/trace-attrs.json" > "$langfuse_line" || true
+}
+
+implementer_lines() {
+  local pr runs="unknown"
+  if [ -n "${PR_URL:-}" ]; then pr="$PR_URL"
+  elif [ -n "${PR_NUMBER:-}" ]; then pr="#$PR_NUMBER (continued; not updated by this run)"
+  else pr="none"
+  fi
+  if [[ "${RUNS_TODAY:-0}" =~ ^[0-9]{1,9}$ ]]; then runs=$((${RUNS_TODAY:-0} + 1)); fi
+  echo "### Implementer run"
+  echo
+  echo "- **Ticket:** ${TICKET:+#}${TICKET:-unknown}"
+  echo "- **PR:** $pr"
+  echo "- **Outcome:** $(outcome_line)"
+  if [ -n "${ROUND:-}" ]; then
+    echo "- **Rework:** round $ROUND, after a failed automated review"
+  fi
+  echo "- **Runs today:** $runs of ${DAILY_CAP:-unknown}, this one included"
+  echo "- **Chained:** ${CHAINED:-no: the run did not end in \`done\` or \`needs-human\`, or broke after}"
+}
+
+review_lines() {
+  echo "### Review run"
+  echo
+  echo "- **Ticket:** ${TICKET:+#}${TICKET:-unknown}"
+  echo "- **PR:** #${PR_NUMBER:-unknown} at \`${HEAD_SHA:-unknown}\`"
+  echo "- **Outcome:** $(outcome_line)"
+}
+
+architecture_scan_lines() {
+  echo "### Architecture scan run"
+  echo
+  echo "- **Scanned:** \`${SCAN_SHA:-unknown}\` on ${DEFAULT_BRANCH:-unknown}"
+  echo "- **Outcome:** $(outcome_line)"
+}
+
+summary() {
+  "${task//-/_}_lines"
+  "$here/run-figures" "$execution" \
+    || echo "- **Turns, tokens and cost:** could not be read"
+  if ! "$here/run-summary" "$task" "$outcome_file" "$here/.." "${FACTORY_SHA:-}" "$(base)" "$execution"; then
+    if [ "$task" = "implementer" ]; then echo "- **Skills, ticket class and unrelated issues:** could not be read"
+    else echo "- **Skills run:** could not be read"
+    fi
+  fi
+  if [ -n "${ARTIFACT_URL:-}" ]; then
+    echo "- **Transcript:** [${ARTIFACT_NAME:-transcript}]($ARTIFACT_URL), kept 14 days; the factory's \`scripts/run-report ${GH_REPO:-unknown} ${GITHUB_RUN_ID:-unknown}\` digests it"
+  else
+    echo "- **Transcript:** none (no execution file was uploaded)"
+  fi
+  # Empty if the trace step was cut off before its line.
+  if [ -s "$langfuse_line" ]; then cat "$langfuse_line"
+  else echo "- **Langfuse:** not traced (the trace step didn't finish)"
+  fi
+}
+
+read_ending
+"$mode" || true

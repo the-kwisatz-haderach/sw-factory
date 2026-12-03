@@ -220,20 +220,13 @@ jobs:
           EXECUTION_FILE: ${{ runner.temp }}/claude-execution-output.json
           JOB_STATUS: ${{ job.status }}
           USAGE_LIMITED: ${{ steps.usage.outputs.limited }}
+          FILE_OUTCOME: ${{ steps.file.outcome }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          outcome="$("$FACTORY/scripts/langfuse/outcome" architecture-scan "$USAGE_LIMITED" "$JOB_STATUS")"
-          "$FACTORY/scripts/run-summary" --skills architecture-scan "" "$FACTORY" "$FACTORY_SHA" "$SCAN_SHA" "$EXECUTION_FILE" \
-            > "$RUNNER_TEMP/skills.txt" || : > "$RUNNER_TEMP/skills.txt"
-          jq -n --rawfile skills "$RUNNER_TEMP/skills.txt" \
-            --arg repo "$GH_REPO" --arg run_id "$GITHUB_RUN_ID" --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
-            --arg run_url "$RUN_URL" --arg outcome "$outcome" \
-            '{task: "architecture-scan", repo: $repo, ticket: "", pr: "", run_id: $run_id,
-              run_attempt: $run_attempt, run_url: $run_url, round: "", outcome: $outcome,
-              verdict: "", skills: ($skills | split("\n") | map(select(. != "")))}' > "$RUNNER_TEMP/trace-attrs.json"
-          "$FACTORY/scripts/langfuse/upload" "$EXECUTION_FILE" "$RUNNER_TEMP/trace-attrs.json" > "$RUNNER_TEMP/langfuse.md"
+        run: '"$FACTORY/scripts/run-record" trace architecture-scan'
 
-      # Deterministic, from what the steps above recorded.
+      # Deterministic, from what the steps above recorded, read by
+      # scripts/run-record the same way as the trace. A run that didn't get
+      # through filing reads as `failed`.
       - name: Write the job summary
         if: always() && env.SCAN == 'true'
         env:
@@ -244,30 +237,4 @@ jobs:
           FILE_OUTCOME: ${{ steps.file.outcome }}
           ARTIFACT_NAME: architecture-scan-transcript-${{ github.run_attempt }}
           ARTIFACT_URL: ${{ steps.transcript.outputs.artifact-url }}
-        run: |
-          if [ "$USAGE_LIMITED" = "true" ]; then
-            outcome="usage limit hit; nothing filed, the next scheduled scan is the retry"
-          elif [ "$FILE_OUTCOME" = "success" ] && [ -s "$RUNNER_TEMP/filed.txt" ]; then
-            outcome="$(cat "$RUNNER_TEMP/filed.txt")"
-          else
-            outcome="\`failed\` (job $JOB_STATUS); nothing filed by this step"
-          fi
-          {
-            echo "### Architecture scan run"
-            echo
-            echo "- **Scanned:** \`${SCAN_SHA:-unknown}\` on $DEFAULT_BRANCH"
-            echo "- **Outcome:** $outcome"
-            "$FACTORY/scripts/run-figures" "$EXECUTION_FILE" \
-              || echo "- **Turns, tokens and cost:** could not be read"
-            "$FACTORY/scripts/run-summary" architecture-scan "" "$FACTORY" "$FACTORY_SHA" "${SCAN_SHA:-HEAD}" "$EXECUTION_FILE" \
-              || echo "- **Skills run:** could not be read"
-            if [ -n "$ARTIFACT_URL" ]; then
-              echo "- **Transcript:** [$ARTIFACT_NAME]($ARTIFACT_URL), kept 14 days; the factory's \`scripts/run-report $GH_REPO $GITHUB_RUN_ID\` digests it"
-            else
-              echo "- **Transcript:** none (no execution file was uploaded)"
-            fi
-            # Empty if the trace step was cut off before its line.
-            if [ -s "$RUNNER_TEMP/langfuse.md" ]; then cat "$RUNNER_TEMP/langfuse.md"
-            else echo "- **Langfuse:** not traced (the trace step didn't finish)"
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: '"$FACTORY/scripts/run-record" summary architecture-scan >> "$GITHUB_STEP_SUMMARY"'

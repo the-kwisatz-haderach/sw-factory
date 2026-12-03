@@ -4,6 +4,13 @@
 // and `scripts/langfuse` read that shape, so the CLI's stream-json output
 // (one message per line) is converted into it rather than the readers changed.
 
+/**
+ * The transcript's file name, in $RUNNER_TEMP: each entrypoint writes it there
+ * and its workflow's steps read and upload it (the contract test checks each
+ * workflow names this).
+ */
+export const TRANSCRIPT_FILE = "claude-execution-output.json";
+
 /** One line of the CLI's stdout, and when the entrypoint read it. */
 export interface StreamLine {
   readonly text: string;
