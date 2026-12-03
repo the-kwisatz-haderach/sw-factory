@@ -26,8 +26,11 @@
 # read, the claim, the hand-backs, the entrypoint's prep (the threads and
 # the open tickets) and the posting step.
 #
-# A broken, timed-out or usage-limited run posts nothing and leaves a red run,
-# its batch in `agent:in-progress`; re-add `agent:explore` to retry.
+# A run that breaks after the claim (a failed step, a timeout, a cancel, an
+# expired token, a findings file the entrypoint refused) posts nothing more,
+# and report-failure moves each claimed ticket still In progress to
+# `agent:failed`, saying to re-add `agent:explore` to retry. A usage-limited
+# run isn't Failed: its tickets go back to `agent:explore`.
 name: explore
 
 on:
@@ -80,6 +83,10 @@ jobs:
       contents: read
       # Read by the batch and the prep, written by the claim and the posting step.
       issues: write
+    # Read by report-failure, which runs even after a timeout or a cancel.
+    outputs:
+      claimed: ${{ steps.claim.outputs.claimed }}
+      usage_limited: ${{ steps.usage.outputs.limited }}
     defaults:
       run:
         shell: bash
@@ -141,11 +148,16 @@ jobs:
       # explore the same tickets again. Not named `Claim the ticket`:
       # runs-today counts the implementer's claims by that name, and explore
       # stays out of DAILY_CAP.
+      # The batch is an output before the first edit, so a claim that breaks
+      # halfway still reaches report-failure, which leaves alone any ticket
+      # not In progress.
       - name: Claim the batch
+        id: claim
         if: env.BATCH != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          echo "claimed=$BATCH" >> "$GITHUB_OUTPUT"
           for ticket in $TICKETS; do
             gh issue edit "$ticket" --remove-label agent:explore --add-label agent:in-progress
           done
@@ -295,3 +307,50 @@ jobs:
           ARTIFACT_NAME: explore-transcript-${{ github.run_attempt }}
           ARTIFACT_URL: ${{ steps.transcript.outputs.artifact-url }}
         run: '"$FACTORY/scripts/run-record" summary explore >> "$GITHUB_STEP_SUMMARY"'
+
+  # A separate job, because a timed-out or cancelled job skips its own
+  # failure() steps (docs/factory-design.md §13 item 4). Any run that claimed a
+  # batch and then broke lands here. A ticket whose finding was already posted,
+  # or that a human moved or closed, has moved on and is left alone
+  # (scripts/explore/after-failure). A usage-limited run lands here too, but
+  # isn't a failure: its tickets go back to `agent:explore` (§10).
+  report-failure:
+    needs: explore
+    if: (failure() || cancelled()) && needs.explore.outputs.claimed != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      CLAIMED: ${{ needs.explore.outputs.claimed }}
+      USAGE_LIMITED: ${{ needs.explore.outputs.usage_limited == 'true' }}
+    steps:
+      - name: Check out the factory scripts
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .factory-plugin
+          persist-credentials: false
+
+      # Labels written with GITHUB_TOKEN start no run, so a re-queued ticket
+      # waits for the next trigger: the backstop or a re-added label.
+      - name: Mark the batch failed, or re-queue it after the usage limit
+        run: |
+          for ticket in $(jq -r '.[]' <<< "$CLAIMED"); do
+            gh issue view "$ticket" --json number,state,labels
+          done | jq -s . > "$RUNNER_TEMP/claimed.json"
+          decision="$(.factory-plugin/scripts/explore/after-failure "$RUNNER_TEMP/claimed.json" "$USAGE_LIMITED" "$RUN_URL")"
+          jq -r '.left[]' <<< "$decision"
+          while IFS= read -r write; do
+            ticket="$(jq -r .ticket <<< "$write")"
+            jq -r .comment <<< "$write" | gh issue comment "$ticket" --body-file - > /dev/null
+            gh issue edit "$ticket" --remove-label "$(jq -r .remove <<< "$write")" --add-label "$(jq -r .add <<< "$write")"
+            echo "Ticket #$ticket: $(jq -r '"\(.remove) -> \(.add)"' <<< "$write")."
+          done < <(jq -c '.writes[]' <<< "$decision")

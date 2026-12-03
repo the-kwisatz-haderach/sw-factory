@@ -1,46 +1,49 @@
 #!/usr/bin/env bash
 # Usage: opt-in-stub-state <stub> <template>
 # Decides whether a target repo's stub is the factory's (docs/opt-in.md), for
-# `opt-in`. Prints `current` if it is the template byte for byte,
-# `current-without-scan` if it is the template with the `architecture-scan`
-# job deleted, which is how an owner opts out of the scan alone (also with
-# the scan's cron and its comment deleted, and any blank lines at the end),
-# and `outdated` otherwise. Exits 1 if <stub> can't be read.
+# `opt-in`. Prints `current` if it is the template byte for byte. An owner
+# opts out of explore or the architecture scan by deleting its job, so a stub
+# that is the template without one or both of those jobs prints
+# `current-without-explore`, `current-without-scan` or
+# `current-without-explore-and-scan`. Without the scan job, the scan's cron
+# and its comment may be gone too; blank lines don't count. Anything else is
+# `outdated`. Exits 1 if <stub> can't be read.
 set -euo pipefail
 stub="${1:?usage: opt-in-stub-state <stub> <template>}" template="${2:?usage: opt-in-stub-state <stub> <template>}"
 [ -r "$stub" ] || { echo "Can't read $stub." >&2; exit 1; }
 if cmp -s "$stub" "$template"; then echo current; exit 0; fi
 
-# without_scan <file>: the file with the architecture-scan job and the blank
-# lines before it, the scan's cron and the template's comment lines right
-# above it, and any blank lines at the end left out.
-without_scan() {
-  awk -v cron='    - cron: "0 3 */2 * *"' '
+# without <jobs> <file>: the file without the space-separated jobs and without
+# blank lines; with architecture-scan among the jobs, also without the scan's
+# cron and the template's comment lines right above it.
+without() {
+  awk -v jobs="$1" -v cron='    - cron: "0 3 */2 * *"' '
+    BEGIN { n = split(jobs, j, " "); for (i = 1; i <= n; i++) gone["  " j[i] ":"] = 1 }
     # The template, first: the comment lines right above the scan cron.
     FNR == NR {
+      if (!("  architecture-scan:" in gone)) next
       if ($0 ~ /^    #/) block[++b] = $0
       else if ($0 == cron) { for (k = 1; k <= b; k++) drop[block[k]] = 1 }
       else b = 0
       next
     }
-    { line[++lines] = $0 }
-    END {
-      n = 0
-      for (i = 1; i <= lines; i++) {
-        if (line[i] == "  architecture-scan:") { in_job = 1; while (n > 0 && out[n] == "") n--; continue }
-        if (in_job && line[i] ~ /^  [^ ]/) in_job = 0
-        if (in_job || line[i] == cron || line[i] in drop) continue
-        out[++n] = line[i]
-      }
-      while (n > 0 && out[n] == "") n--
-      for (i = 1; i <= n; i++) print out[i]
-    }' "$template" "$1"
+    $0 == "" { next }
+    /^  [^ ]/ { in_job = ($0 in gone) }
+    in_job { next }
+    ("  architecture-scan:" in gone) && ($0 == cron || $0 in drop) { next }
+    { print }' "$template" "$2"
 }
 
-# Only a stub with no scan job can be the template without it.
-if ! grep -qx '  architecture-scan:' "$stub" \
-  && [ "$(without_scan "$stub")" = "$(without_scan "$template")" ]; then
-  echo current-without-scan
+# The opt-out jobs the stub lacks; only a stub without them can be the
+# template without them.
+missing="" names=""
+for job in explore architecture-scan; do
+  grep -qx "  $job:" "$stub" && continue
+  missing="$missing $job"
+  names="${names:+$names-and-}${job#architecture-}"
+done
+if [ -n "$missing" ] && [ "$(without "$missing" "$stub")" = "$(without "$missing" "$template")" ]; then
+  echo "current-without-$names"
 else
   echo outdated
 fi

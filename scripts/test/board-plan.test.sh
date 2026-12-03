@@ -16,6 +16,7 @@ while IFS='|' read -r label status; do
     "{\"action\":\"add\",\"content\":\"I_1\",\"status\":\"$status\"}" \
     run_plan "{\"issues\":[{\"id\":\"I_1\",\"labels\":[\"bug\",\"$label\"]}],\"items\":[]}"
 done <<'MAP'
+agent:explore|Exploring
 agent:ready|Ready
 agent:in-progress|In progress
 agent:in-review|In review
