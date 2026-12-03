@@ -50,9 +50,14 @@ on:
 
 jobs:
   explore:
-    # One trigger: an allowlisted human adds `agent:explore` to an issue.
-    # Any other label, a bot or someone off the allowlist starts nothing, so
-    # nobody else can spend the subscription's usage.
+    # Three triggers. An allowlisted human adds `agent:explore` to an issue:
+    # any other label, a bot or someone off the allowlist starts nothing, so
+    # nobody else can spend the subscription's usage. The 02:00 backstop
+    # cron (the implementer's and review's too), so tickets left after a
+    # usage limit or a missed trigger still get explored; with none waiting it
+    # ends at the batch. And a stub dispatch with `task: explore` by
+    # github-actions[bot], this job's own chaining; the implementer and the
+    # scan both skip it. A human's `task: explore` dispatch starts nothing.
     if: >-
       (github.event_name == 'issues'
         && github.event.action == 'labeled'
@@ -60,6 +65,10 @@ jobs:
         && !github.event.issue.pull_request
         && contains(format(',{0},', inputs.allowlist), format(',{0},', github.triggering_actor))
         && !endsWith(github.triggering_actor, '[bot]'))
+      || (github.event_name == 'schedule' && github.event.schedule == '0 2 * * *')
+      || (github.event_name == 'workflow_dispatch'
+        && github.event.inputs.task == 'explore'
+        && github.triggering_actor == 'github-actions[bot]')
     runs-on: ubuntu-latest
     # Not counted in the implementer's DAILY_CAP: its own brakes are the batch
     # of 5 and this timeout (§10). The job and its steps are named apart from
@@ -68,17 +77,22 @@ jobs:
     # One run at a time, none cancelled: a queued run meets the tickets the
     # first claimed already moved on, and explores what is left. Only the
     # events that can pass the `if` share the group, so a skipped stub job (a
-    # PR push, another label) can never take a pending run's slot. The
-    # allowlist check is left out, as the implementer's is.
+    # PR push, another label, the scan's cron, another dispatch) can never
+    # take a pending run's slot. The allowlist check is left out, as the
+    # implementer's is.
     concurrency:
       group: >-
-        ${{ (github.event_name == 'issues' && github.event.label.name == 'agent:explore' && !github.event.issue.pull_request)
+        ${{ ((github.event_name == 'issues' && github.event.label.name == 'agent:explore' && !github.event.issue.pull_request)
+          || (github.event_name == 'schedule' && github.event.schedule == '0 2 * * *')
+          || (github.event_name == 'workflow_dispatch' && github.event.inputs.task == 'explore' && github.triggering_actor == 'github-actions[bot]'))
           && 'factory-explore' || format('factory-explore-{0}', github.run_id) }}
       cancel-in-progress: false
     permissions:
       contents: read
       # Read by the batch and the prep, written by the claim and the posting step.
       issues: write
+      # To fire the chained dispatch.
+      actions: write
     # Read by report-failure, which runs even after a timeout or a cancel.
     outputs:
       claimed: ${{ steps.claim.outputs.claimed }}
@@ -227,6 +241,41 @@ jobs:
             gh issue edit "$ticket" --remove-label "$(jq -r .remove <<< "$write")" --add-label "$(jq -r .add <<< "$write")"
           done < <(jq -c '.writes[]' <<< "$decision")
           jq -r .summary <<< "$decision" | tee "$RUNNER_TEMP/applied.txt"
+
+      # Chaining (§10): a burst of Exploring tickets clears without a human
+      # re-labelling, but only after a clean run (should-chain decides, from
+      # the tickets left as --batch lists them). A failed, cancelled or
+      # usage-limited run never gets here: every step above must succeed, and
+      # the usage check fails the job. A dispatch fired with GITHUB_TOKEN
+      # starts a run, unlike its label writes (§13 item 6); `task: explore`
+      # makes it explore's, so neither the implementer nor the scan takes it.
+      # The dispatch goes to the stub that started this run. A failure here
+      # doesn't fail the run: the findings are posted, and the 02:00 backstop
+      # picks up what is left.
+      - name: Chain to the next explore run
+        id: chain
+        if: env.BATCH != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPLY_OUTCOME: ${{ steps.apply.outcome }}
+          USAGE_LIMITED: ${{ steps.usage.outputs.limited }}
+          STUB_REF: ${{ github.workflow_ref }}
+        run: |
+          echo "CHAINED=no: the chain step broke" >> "$GITHUB_ENV"
+          next="$("$FACTORY/node_modules/.bin/tsx" "$FACTORY/src/explore/main.ts" --batch)"
+          if ! decision="$("$FACTORY/scripts/explore/should-chain" "$APPLY_OUTCOME" "$USAGE_LIMITED" "$next")"; then
+            echo "CHAINED=$decision" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          # STUB_REF is "<owner>/<repo>/.github/workflows/<file>@<ref>".
+          stub="${STUB_REF%%@*}"
+          stub="${stub##*/}"
+          if ! gh api -X POST "repos/$GH_REPO/actions/workflows/$stub/dispatches" -f ref="$DEFAULT_BRANCH" -f "inputs[task]=explore"; then
+            echo "CHAINED=no: the dispatch failed" >> "$GITHUB_ENV"
+            exit 1
+          fi
+          echo "CHAINED=$decision; \`$stub\` dispatched on \`$DEFAULT_BRANCH\`" >> "$GITHUB_ENV"
 
       # The transcript, for seeing what the agent did (§11); `scripts/run-report`
       # digests it. A missing file is tolerated. It, the trace and the job

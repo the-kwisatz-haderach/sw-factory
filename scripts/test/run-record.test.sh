@@ -212,6 +212,7 @@ expect_output "explore summary: findings posted" "$(cat <<EOF
 - **Batch:** #5, #6
 - **Explored:** \`HEAD\` on main
 - **Outcome:** Posted 2 findings: 1 to Ready, 1 to Needs human.
+- **Chained:** no: the run did not post its findings, or broke after
 - **Turns, tokens and cost:** no transcript
 - **Skills run:** unknown (no transcript)
 - **Transcript:** none (no execution file was uploaded)
@@ -232,6 +233,8 @@ expect_output "explore summary: the usage limit" \
   line Outcome summary explore
 FACTS=("${explore[@]}" TICKETS=)
 expect_output "explore summary: an unrecorded batch" "- **Batch:** unknown" line Batch summary explore
+FACTS=("${explore[@]}" "CHAINED=yes: #7 wait in Exploring; \`factory.yml\` dispatched on \`main\`")
+expect_output "explore summary: chained" "- **Chained:** yes: #7 wait in Exploring; \`factory.yml\` dispatched on \`main\`" line Chained summary explore
 
 # The trace: its attributes (scripts/langfuse/payloads reads them), then the
 # Langfuse line the summary prints. No keys here, so nothing is sent.
