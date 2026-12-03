@@ -12,6 +12,10 @@
 # - without an UPSTREAM.md (the factory's own: a task skill or a local one the
 #   owner runs) sets `disable-model-invocation: true`. Vendored skills stay
 #   model-invocable so a task skill can call them (design spec §6).
+# Every markdown file at the root, under docs/ and under skills/:
+# - a table row right after a blank line starts a new table, so the next line
+#   is a header separator (`|---|`). Otherwise a blank line has split a table,
+#   and the rows after it render as loose text. Code fences are skipped.
 # Exits 1 if anything is named.
 set -euo pipefail
 root="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
@@ -52,5 +56,25 @@ for f in skills/*/SKILL.md; do
       || name "$f" "factory-owned (no UPSTREAM.md) but lacks 'disable-model-invocation: true'"
   fi
 done
+
+# split_tables <file>: prints the line of each table row that follows a blank
+# line without a header separator under it.
+split_tables() {
+  awk '
+    function separator(l) { return l ~ /^[[:space:]]*\|?[[:space:]]*:?-+:?[[:space:]]*(\|[[:space:]]*:?-+:?[[:space:]]*)*\|?[[:space:]]*$/ }
+    pending && !separator($0) { print pending }
+    { pending = 0 }
+    /^[[:space:]]*(```|~~~)/ { fence = !fence; blank = 0; next }
+    fence { next }
+    blank && /^[[:space:]]*\|/ { pending = NR }
+    { blank = ($0 ~ /^[[:space:]]*$/) }
+    END { if (pending) print pending }
+  ' "$1"
+}
+while IFS= read -r f; do
+  while IFS= read -r line; do
+    name "$f:$line" "table row after a blank line with no header separator under it: a blank line splits the table"
+  done < <(split_tables "$f")
+done < <({ find . -maxdepth 1 -name '*.md'; find docs skills -name '*.md' 2>/dev/null; } | sed 's|^\./||' | sort)
 
 [ "$violations" -eq 0 ]

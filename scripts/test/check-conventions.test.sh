@@ -79,4 +79,49 @@ expect_output "a factory-owned skill that the model can invoke is named" \
   "$check" "$tmp"
 rm -r "$tmp/skills/invocable"
 
+
+# markdown <path> <content>: a markdown file under the fixture root.
+markdown() { mkdir -p "$(dirname "$tmp/$1")"; printf '%s\n' "$2" > "$tmp/$1"; }
+markdown docs/tables.md '# Two tables
+
+| a | b |
+| --- | --- |
+| 1 | 2 |
+
+Text between.
+
+| c |
+|:-:|
+| 3 |
+
+```
+| not | a table |
+
+| still | in the fence |
+```'
+markdown README.md '| x |
+|---|
+| 1 |'
+expect_status "separate tables, and table rows in a code fence, pass" 0 "$check" "$tmp"
+
+markdown docs/split.md '| item | note |
+| --- | --- |
+| 1 | one |
+
+| 2 | two |
+| 3 | three |'
+expect_output "a blank line that splits a table is named" \
+  "docs/split.md:5: table row after a blank line with no header separator under it: a blank line splits the table" \
+  "$check" "$tmp"
+rm "$tmp/docs/split.md"
+
+markdown skills/task/REF.md '| a |
+|---|
+
+| b |'
+expect_output "a split table at the end of a skill file is named" \
+  "skills/task/REF.md:4: table row after a blank line with no header separator under it: a blank line splits the table" \
+  "$check" "$tmp"
+rm "$tmp/skills/task/REF.md"
+
 finish
