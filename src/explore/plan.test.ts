@@ -1,8 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { planWrites } from "./plan.ts";
+import { handBacks, planWrites } from "./plan.ts";
 
 const CLASSES = ["bug-fix", "behaviour-change", "refactor", "docs-config"];
+/** The repo's open tickets: the batch's own and #3; #2 is closed. */
+const OPEN = [3, 7, 8, 9];
 
 /** An easy call on ticket 7; each test overrides what it is about. */
 function finding(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -30,7 +32,7 @@ function finding(overrides: Record<string, unknown> = {}): Record<string, unknow
 const file = (...findings: unknown[]) => JSON.stringify({ findings });
 
 test("an easy call moves to Ready with its finding as one comment", () => {
-  assert.deepEqual(planWrites(file(finding()), [7], CLASSES), {
+  assert.deepEqual(planWrites(file(finding()), [7], CLASSES, OPEN), {
     ok: true,
     writes: [
       {
@@ -73,7 +75,7 @@ test("an easy call moves to Ready with its finding as one comment", () => {
 });
 
 const refused = (text: string, batch = [7]) => {
-  const plan = planWrites(text, batch, CLASSES);
+  const plan = planWrites(text, batch, CLASSES, OPEN);
   return plan.ok ? [] : plan.problems;
 };
 
@@ -128,6 +130,7 @@ test("a decide moves to Needs human with its numbered questions and their recomm
     ),
     [7],
     CLASSES,
+    OPEN,
   );
   assert.ok(plan.ok);
   const [write] = plan.writes;
@@ -155,11 +158,95 @@ test("a decide without a question is refused", () => {
   ]);
 });
 
-test("the recommendations this slice doesn't route are refused", () => {
-  for (const recommendation of ["close-not-planned", "close-duplicate", "close"]) {
+const NOT_EASY = {
+  ...(finding()["conditions"] as object),
+  noOpenQuestions: { met: false, reason: "Whether to keep this one or #3." },
+};
+
+test("a duplicate of an open ticket moves to Needs human, recommending the close and leaving it to the owner", () => {
+  const plan = planWrites(
+    file(finding({ conditions: NOT_EASY, duplicateOf: 3, recommendation: "close-duplicate" })),
+    [7],
+    CLASSES,
+    OPEN,
+  );
+  assert.ok(plan.ok);
+  const [write] = plan.writes;
+  assert.deepEqual([write?.remove, write?.add], ["agent:in-progress", "agent:needs-human"]);
+  assert.ok(
+    write?.comment.startsWith(
+      "## Exploration finding\n\n**Recommendation:** Close as a duplicate of #3. The factory never closes a ticket: close it yourself if you agree, or say how it differs and re-add `agent:explore`.\n\n- **Merit:** yes\n- **Ticket class:** `bug-fix`\n- **Touches:** `src/cart/total.ts`\n- **Possible duplicate of:** #3\n",
+    ),
+    write?.comment,
+  );
+});
+
+test("a duplicate of a closed or unknown ticket, or of itself, is refused", () => {
+  const dup = (duplicateOf: number, recommendation = "close-duplicate") =>
+    refused(
+      file(
+        finding({
+          conditions: NOT_EASY,
+          duplicateOf,
+          recommendation,
+          questions: [{ question: "Keep which?", recommendedAnswer: "#3." }],
+        }),
+      ),
+    );
+  assert.deepEqual(dup(2), ["#7: duplicateOf #2 isn't an open ticket."]);
+  assert.deepEqual(dup(40), ["#7: duplicateOf #40 isn't an open ticket."]);
+  assert.deepEqual(dup(7), ["#7: duplicateOf names the ticket itself."]);
+  assert.deepEqual(dup(2, "decide"), ["#7: duplicateOf #2 isn't an open ticket."]);
+});
+
+test("close-duplicate is refused without a duplicate, and ready is refused with one", () => {
+  assert.deepEqual(refused(file(finding({ conditions: NOT_EASY, recommendation: "close-duplicate" }))), [
+    '#7: "close-duplicate" needs duplicateOf: the open ticket it duplicates.',
+  ]);
+  assert.deepEqual(refused(file(finding({ duplicateOf: 3 }))), ['#7: "ready" is refused: it may duplicate #3.']);
+});
+
+test("a ticket without merit moves to Needs human, recommending a close as not planned with the reason stated", () => {
+  const plan = planWrites(
+    file(
+      finding({
+        ticket: 8,
+        merit: "no",
+        conditions: NOT_EASY,
+        proposedChange: "None: the cart already rounds per line since the tax rewrite.",
+        recommendation: "close-not-planned",
+      }),
+    ),
+    [8],
+    CLASSES,
+    OPEN,
+  );
+  assert.ok(plan.ok);
+  const [write] = plan.writes;
+  assert.deepEqual([write?.ticket, write?.remove, write?.add], [8, "agent:in-progress", "agent:needs-human"]);
+  assert.ok(
+    write?.comment.startsWith(
+      "## Exploration finding\n\n**Recommendation:** Close as not planned: the reason is under Proposed change. The factory never closes a ticket: close it yourself if you agree, or say why it has merit and re-add `agent:explore`.\n\n- **Merit:** no\n",
+    ),
+    write?.comment,
+  );
+  assert.ok(
+    write?.comment.includes("\n### Proposed change\n\nNone: the cart already rounds per line since the tax rewrite.\n"),
+    write?.comment,
+  );
+});
+
+test("close-not-planned is refused for a ticket judged to have merit", () => {
+  assert.deepEqual(refused(file(finding({ conditions: NOT_EASY, recommendation: "close-not-planned" }))), [
+    '#7: "close-not-planned" is refused: merit is "yes".',
+  ]);
+});
+
+test("an unknown recommendation, a plain close among them, is refused", () => {
+  for (const recommendation of ["close", "closed", "wontfix"]) {
     assert.deepEqual(
       refused(file(finding({ recommendation, merit: "no", questions: [{ question: "Close it?", recommendedAnswer: "Yes." }] }))),
-      [`#7: recommendation "${recommendation}" is not routed yet; only ready and decide are.`],
+      [`#7: recommendation "${recommendation}" is unknown; it must be ready, decide, close-not-planned or close-duplicate.`],
       recommendation,
     );
   }
@@ -175,7 +262,7 @@ test("every batched ticket needs exactly one finding, and no other ticket may ha
 });
 
 test("a batch is planned in its own order, whatever the file's", () => {
-  const plan = planWrites(file(finding({ ticket: 9 }), finding()), [7, 9], CLASSES);
+  const plan = planWrites(file(finding({ ticket: 9 }), finding()), [7, 9], CLASSES, OPEN);
   assert.deepEqual(plan.ok ? plan.writes.map((w) => w.ticket) : plan.problems, [7, 9]);
 });
 
@@ -240,15 +327,32 @@ test("no plan ever closes a ticket: every write is a comment and a move out of I
         recommendation: "decide",
         questions: [{ question: "Close it?", recommendedAnswer: "Yes, as not planned." }],
       }),
+      finding({ ticket: 9, merit: "no", conditions, recommendation: "close-not-planned" }),
+      finding({ ticket: 3, conditions, duplicateOf: 9, recommendation: "close-duplicate" }),
     ),
-    [7, 8],
+    [7, 8, 9, 3],
     CLASSES,
+    OPEN,
   );
-  assert.ok(plan.ok);
-  assert.equal(plan.writes.length, 2);
+  assert.ok(plan.ok, plan.ok ? "" : plan.problems.join("\n"));
+  assert.equal(plan.writes.length, 4);
   for (const write of plan.writes) {
     assert.deepEqual(Object.keys(write).sort(), ["add", "comment", "remove", "ticket"]);
     assert.equal(write.remove, "agent:in-progress");
     assert.ok(["agent:ready", "agent:needs-human"].includes(write.add));
   }
+});
+
+test("an architecture candidate is handed back to Needs human, unexplored, pointing to its own grilling", () => {
+  const comment = (n: number) =>
+    [
+      "## Not explored: an architecture candidate",
+      "",
+      `Explore doesn't judge architecture candidates: they have their own path. Grill this one locally with \`/factory:grill-candidate ${n}\`, which records the decisions and offers to move it to Ready.`,
+      "",
+    ].join("\n");
+  assert.deepEqual(handBacks([12, 15]), [
+    { ticket: 12, comment: comment(12), remove: "agent:explore", add: "agent:needs-human" },
+    { ticket: 15, comment: comment(15), remove: "agent:explore", add: "agent:needs-human" },
+  ]);
 });

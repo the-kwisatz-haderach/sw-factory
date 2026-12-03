@@ -7,17 +7,19 @@
 // writes are the workflow's, with GITHUB_TOKEN. Nothing here ever closes a
 // ticket.
 
+import { EXPLORE_LABEL } from "./prepare.ts";
+
 /** The findings file, in the agent's output directory. */
 export const FINDINGS_FILE = "findings.json";
 
 export const MERITS = ["yes", "no", "unclear"] as const;
 
 /**
- * The recommendations a finding may make. `close-not-planned` and
- * `close-duplicate` are named in the findings file's contract but refused
- * until the plan routes them.
+ * The recommendations a finding may make. Only `ready` moves a ticket to
+ * Ready; the others go to Needs human. The two closes are recommendations to
+ * the owner, in the comment: the factory never closes a ticket.
  */
-export const RECOMMENDATIONS = ["ready", "decide"] as const;
+export const RECOMMENDATIONS = ["ready", "decide", "close-not-planned", "close-duplicate"] as const;
 
 /** The easy-call conditions, each recorded as {met, reason}, in the comment's order. */
 export const CONDITIONS = {
@@ -42,7 +44,33 @@ export interface PlannedWrite {
   readonly add: typeof READY_LABEL | typeof NEEDS_HUMAN_LABEL;
 }
 
-export type Plan = { readonly ok: true; readonly writes: PlannedWrite[] } | { readonly ok: false; readonly problems: string[] };
+/**
+ * An architecture candidate labelled `agent:explore` is never explored: the
+ * run hands it straight back, at the claim.
+ */
+export interface HandBack {
+  readonly ticket: number;
+  readonly comment: string;
+  readonly remove: typeof EXPLORE_LABEL;
+  readonly add: typeof NEEDS_HUMAN_LABEL;
+}
+
+/** The writes that hand the split-out architecture candidates back to Needs human. */
+export function handBacks(candidates: readonly number[]): HandBack[] {
+  return candidates.map((ticket) => ({
+    ticket,
+    comment: [
+      "## Not explored: an architecture candidate",
+      "",
+      `Explore doesn't judge architecture candidates: they have their own path. Grill this one locally with \`/factory:grill-candidate ${ticket}\`, which records the decisions and offers to move it to Ready.`,
+      "",
+    ].join("\n"),
+    remove: EXPLORE_LABEL,
+    add: NEEDS_HUMAN_LABEL,
+  }));
+}
+
+export type Plan ={ readonly ok: true; readonly writes: PlannedWrite[] } | { readonly ok: false; readonly problems: string[] };
 
 interface Question {
   readonly question: string;
@@ -70,9 +98,15 @@ export const FINDING_KEYS = [
 /**
  * The writes for the claimed batch, in its order, from the findings file's
  * text; or every problem that refuses the file. `classes` are the
- * implementer's ticket classes.
+ * implementer's ticket classes; `open` is every open ticket's number, the
+ * only ones a finding may name as what it duplicates.
  */
-export function planWrites(text: string, batch: readonly number[], classes: readonly string[]): Plan {
+export function planWrites(
+  text: string,
+  batch: readonly number[],
+  classes: readonly string[],
+  open: readonly number[],
+): Plan {
   const problems: string[] = [];
   const findings = parseFindings(text, classes, problems);
   if (findings === undefined) return { ok: false, problems };
@@ -84,7 +118,7 @@ export function planWrites(text: string, batch: readonly number[], classes: read
   }
   for (const f of findings) {
     if (!batch.includes(f.ticket)) problems.push(`#${f.ticket} has a finding but isn't in the batch.`);
-    problems.push(...routingProblems(f));
+    problems.push(...duplicateProblems(f, open), ...routingProblems(f));
   }
   if (problems.length > 0) return { ok: false, problems };
 
@@ -110,6 +144,16 @@ export function describePlan(plan: Plan): string {
     .join("\n");
 }
 
+/**
+ * A finding may name as its duplicate only another open ticket, so the owner
+ * is never told to close a ticket in favour of one that is gone.
+ */
+function duplicateProblems(f: Finding, open: readonly number[]): string[] {
+  if (f.duplicateOf === null) return [];
+  if (f.duplicateOf === f.ticket) return [`#${f.ticket}: duplicateOf names the ticket itself.`];
+  return open.includes(f.duplicateOf) ? [] : [`#${f.ticket}: duplicateOf #${f.duplicateOf} isn't an open ticket.`];
+}
+
 /** Whether a well-formed finding's recommendation is one it may make. */
 function routingProblems(f: Finding): string[] {
   const where = `#${f.ticket}`;
@@ -121,12 +165,20 @@ function routingProblems(f: Finding): string[] {
       const unmet = CONDITION_KEYS.filter((c) => !f.conditions[c].met);
       if (unmet.length > 0) why.push(`${unmet.join(", ")} ${unmet.length === 1 ? "is" : "are"} not met`);
       if (f.questions.length > 0) why.push("it has open questions");
+      if (f.duplicateOf !== null) why.push(`it may duplicate #${f.duplicateOf}`);
       return why.length === 0 ? [] : [`${where}: "ready" is refused: ${why.join("; ")}.`];
     }
     case "decide":
       return f.questions.length === 0 ? [`${where}: "decide" needs at least one question with a recommended answer.`] : [];
+    // Its stated reason is the proposed change, which every finding has.
+    case "close-not-planned":
+      return f.merit === "yes" ? [`${where}: "close-not-planned" is refused: merit is "yes".`] : [];
+    case "close-duplicate":
+      return f.duplicateOf === null ? [`${where}: "close-duplicate" needs duplicateOf: the open ticket it duplicates.`] : [];
     default:
-      return [`${where}: recommendation "${f.recommendation}" is not routed yet; only ${RECOMMENDATIONS.join(" and ")} are.`];
+      return [
+        `${where}: recommendation "${f.recommendation}" is unknown; it must be ${RECOMMENDATIONS.join(", ").replace(/, (?=[^,]*$)/, " or ")}.`,
+      ];
   }
 }
 
@@ -207,14 +259,25 @@ function unknownKeys(o: Record<string, unknown>, keys: readonly string[], where:
     .map((k) => `${where}: unknown key "${k}".`);
 }
 
+/** The comment's headline: where the ticket went, and what the owner does next. */
+function headline(f: Finding): string {
+  switch (f.recommendation) {
+    case "ready":
+      return "**Recommendation:** Ready. This is an easy call: every condition below is met.";
+    case "close-not-planned":
+      return "**Recommendation:** Close as not planned: the reason is under Proposed change. The factory never closes a ticket: close it yourself if you agree, or say why it has merit and re-add `agent:explore`.";
+    case "close-duplicate":
+      return `**Recommendation:** Close as a duplicate of #${f.duplicateOf}. The factory never closes a ticket: close it yourself if you agree, or say how it differs and re-add \`agent:explore\`.`;
+    default:
+      return "**Recommendation:** Needs human. This isn't an easy call: answer the questions below, then add `agent:ready`, or re-add `agent:explore` to explore it again with your answers.";
+  }
+}
+
 function render(f: Finding): string {
-  const ready = f.recommendation === "ready";
   return [
     "## Exploration finding",
     "",
-    ready
-      ? "**Recommendation:** Ready. This is an easy call: every condition below is met."
-      : "**Recommendation:** Needs human. This isn't an easy call: answer the questions below, then add `agent:ready`, or re-add `agent:explore` to explore it again with your answers.",
+    headline(f),
     "",
     `- **Merit:** ${f.merit}`,
     `- **Ticket class:** ${f.ticketClass === null ? "none" : `\`${f.ticketClass}\``}`,

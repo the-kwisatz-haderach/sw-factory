@@ -6,21 +6,25 @@
 # run takes a batch: the open Exploring tickets, oldest first, at most 5. With
 # none left (a run queued behind another took them), it ends there,
 # successfully, before any agent session. Otherwise it claims the batch
-# (`agent:explore` → `agent:in-progress`), and the agent reads each ticket's
-# whole thread and the code it would touch, and writes one finding per ticket.
-# The entrypoint checks the findings file and plans the writes; a writes check
+# (`agent:explore` → `agent:in-progress`), handing any Exploring
+# architecture candidate straight back to `agent:needs-human` unexplored.
+# The agent reads each ticket's whole thread, every open ticket's title and
+# the code it would touch, and writes one finding per ticket. The
+# entrypoint checks the findings file and plans the writes; a writes check
 # refuses anything but a comment and a move out of In progress on a claimed
 # ticket; and a step posts each finding as one comment and moves the ticket to
-# `agent:ready` (an easy call) or `agent:needs-human`. Those writes use
-# GITHUB_TOKEN, whose events start no workflow run, so a ticket moved to Ready
-# waits for the implementer's chaining or its backstop (§13). Nothing here
-# ever closes a ticket or edits its body.
+# `agent:ready` (an easy call) or `agent:needs-human` (anything else, a
+# recommended close of a duplicate or a ticket without merit included).
+# Those writes use GITHUB_TOKEN, whose events start no workflow run, so a
+# ticket moved to Ready waits for the implementer's chaining or its backstop
+# (§13). Nothing here ever closes a ticket or edits its body.
 #
 # The agent session runs in a bwrap sandbox, driven by the factory's
 # TypeScript entrypoint (ADR 0001): it sees the model token and nothing else
 # of the runner, reads the checkout without writing to it, and can't reach
 # GitHub. The job's GITHUB_TOKEN is used only on the runner: by the batch
-# read, the claim, the entrypoint's prep (the threads) and the posting step.
+# read, the claim, the hand-backs, the entrypoint's prep (the threads and
+# the open tickets) and the posting step.
 #
 # A run that breaks after the claim (a failed step, a timeout, a cancel, an
 # expired token, a findings file the entrypoint refused) posts nothing more,
@@ -118,13 +122,20 @@ jobs:
         run: npm ci --prefix "$FACTORY" --no-audit --no-fund
 
       # The entrypoint picks the batch (src/explore/prepare.ts): the open
-      # Exploring tickets, oldest first, at most 5. None left ends the run
-      # here, successfully. Fails the run if the issues can't be read.
+      # Exploring tickets, oldest first, at most 5, with the architecture
+      # candidates split out and not counted. None left to explore ends the
+      # run after any hand-backs, successfully. Fails the run if the issues
+      # can't be read.
       - name: Pick the batch
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          batch="$("$FACTORY/node_modules/.bin/tsx" "$FACTORY/src/explore/main.ts" --batch)"
+          picked="$("$FACTORY/node_modules/.bin/tsx" "$FACTORY/src/explore/main.ts" --batch)"
+          batch="$(jq -c .batch <<< "$picked")" candidates="$(jq -c .candidates <<< "$picked")"
+          if [ "$candidates" != "[]" ]; then
+            echo "CANDIDATES=$candidates" >> "$GITHUB_ENV"
+            echo "Architecture candidates to hand back: $candidates"
+          fi
           if [ "$batch" = "[]" ]; then
             echo "No ticket is Exploring. Nothing to explore." | tee -a "$GITHUB_STEP_SUMMARY"
           else
@@ -150,6 +161,26 @@ jobs:
           for ticket in $TICKETS; do
             gh issue edit "$ticket" --remove-label agent:explore --add-label agent:in-progress
           done
+
+      # An architecture candidate has its own path, /factory:grill-candidate,
+      # so explore never judges one (§8b): it goes straight back from
+      # Exploring to Needs human, with a comment pointing there, whatever
+      # the batch's session does. `to-apply` allows that move only for a
+      # split-out candidate. The comment goes first, so the ticket never sits
+      # in Needs human without it.
+      - name: Hand back architecture candidates
+        if: env.CANDIDATES != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          "$FACTORY/node_modules/.bin/tsx" "$FACTORY/src/explore/main.ts" --hand-backs > "$RUNNER_TEMP/hand-backs.json"
+          decision="$("$FACTORY/scripts/explore/to-apply" "$RUNNER_TEMP/hand-backs.json" '[]' "$CANDIDATES")"
+          while IFS= read -r write; do
+            ticket="$(jq -r .ticket <<< "$write")"
+            jq -r .comment <<< "$write" | gh issue comment "$ticket" --body-file - > /dev/null
+            gh issue edit "$ticket" --remove-label "$(jq -r .remove <<< "$write")" --add-label "$(jq -r .add <<< "$write")"
+          done < <(jq -c '.writes[]' <<< "$decision")
+          jq -r .summary <<< "$decision" | tee -a "$GITHUB_STEP_SUMMARY"
 
       # The default branch whatever ref the event names. Full history, for
       # whether a ticket is already done. No persisted credentials: the agent
