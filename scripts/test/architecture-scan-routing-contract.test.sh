@@ -5,8 +5,11 @@
 # takes an input-less dispatch only from github-actions[bot] (chaining). A
 # drift here would run the scan on every chain or a backstop every other
 # night at 03:00, silently. The concurrency groups follow the same split, so a
-# skipped job never takes a real run's pending slot. This pins the stub's scan
-# cron literal on every side, and the scan job's timeouts and checkout.
+# skipped job never takes a real run's pending slot. A dispatch with `task:
+# explore` is explore's, by a human or by github-actions[bot] (its chaining),
+# so neither the scan nor the implementer takes it, in its gate or its group.
+# This pins the stub's scan cron literal on every side, the stub's `task`
+# input, and the scan job's timeouts and checkout.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/lib.sh"
@@ -25,13 +28,15 @@ expect_output "the stub's scan cron is every other day at 03:00" "0 3 */2 * *" e
 expect_output "the scan's gate and its concurrency group both take that cron" 2 \
   sh -c 'grep -oF "github.event.schedule == '"'$cron'"'" | wc -l | tr -d " "' <<< "$scan"
 expect_output "the scan's gate and its group both take a dispatch with no inputs from a human" 2 \
-  sh -c 'grep -oF "github.event_name == '"'workflow_dispatch'"' && !github.event.inputs.ticket && !github.event.inputs.pr && github.triggering_actor != '"'github-actions[bot]'"'" | wc -l | tr -d " "' \
+  sh -c 'grep -oF "github.event_name == '"'workflow_dispatch'"' && !github.event.inputs.ticket && !github.event.inputs.pr && github.event.inputs.task != '"'explore'"' && github.triggering_actor != '"'github-actions[bot]'"'" | wc -l | tr -d " "' \
   < <(flat <<< "$scan")
 expect_output "the implementer's gate and its group both refuse the scan's cron" 2 \
   sh -c 'grep -oF "github.event.schedule != '"'$cron'"'" | wc -l | tr -d " "' <<< "$implement"
-expect_status "the implementer's group takes an input-less dispatch only from github-actions[bot]" 0 \
-  grep -qF "(github.event_name == 'workflow_dispatch' && !github.event.inputs.ticket && !github.event.inputs.pr && github.triggering_actor == 'github-actions[bot]')" \
-  <<< "$implement"
+expect_output "the implementer's gate and its group both take an input-less dispatch only from github-actions[bot], and not one for explore" 2 \
+  sh -c 'grep -oF "(github.event_name == '"'workflow_dispatch'"' && !github.event.inputs.ticket && !github.event.inputs.pr && github.event.inputs.task != '"'explore'"' && github.triggering_actor == '"'github-actions[bot]'"')" | wc -l | tr -d " "' \
+  < <(flat <<< "$implement")
+expect_status "the stub template declares the \`task\` input" 0 grep -qE '^      task:$' "$stub"
+expect_status "the stub template says what \`task: explore\` is for" 0 grep -qF 'task: explore' "$stub"
 expect_status "review's backstop refuses the scan's cron" 0 \
   grep -qF "if: github.event_name == 'schedule' && github.event.schedule != '$cron'" <<< "$backstop"
 
