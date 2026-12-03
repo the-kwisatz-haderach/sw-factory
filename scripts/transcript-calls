@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Usage: transcript-calls <execution-file>
+# Lists the agent's tool calls from claude-code-action's execution file, one
+# line each, in order: the tool, then the input that says what it did (the
+# command, path, pattern, skill or description), cut to 200 characters. A call
+# whose result was an error ends in [error]; one the permission rules refused,
+# in [denied]. For reading a run after the fact: `scripts/run-report --calls`
+# prints it after the digest. Exits 1 if the file is unreadable.
+set -euo pipefail
+file="${1:?usage: transcript-calls <execution-file>}"
+[ -r "$file" ] || { echo "transcript-calls: can't read $file" >&2; exit 1; }
+jq -r '
+  def oneline: gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "");
+  def cut: if length > 200 then .[0:199] + "…" else . end;
+  ([.[] | objects | select(.type == "user") | .message.content[]? | objects
+    | select(.type == "tool_result") | {key: .tool_use_id, value: (.is_error // false)}]
+    | from_entries) as $errors
+  | ([.[] | objects | select(.type == "result") | .permission_denials[]?.tool_use_id // empty]) as $denied
+  | [.[] | objects | select(.type == "assistant") | .message.content[]? | objects | select(.type == "tool_use")]
+  | if length == 0 then "No tool calls."
+    else to_entries[] | .value as $call
+      | ($call.input | .command // .file_path // .notebook_path // .pattern // .skill // .url // .query // .description // ""
+          | if type == "string" then oneline | cut else "" end) as $what
+      | "\(.key + 1). \($call.name)"
+        + (if $what == "" then "" else ": \($what)" end)
+        + (($call.id // "") as $id | if ($denied | index($id)) then " [denied]" elif $errors[$id] then " [error]" else "" end)
+    end
+' "$file"
