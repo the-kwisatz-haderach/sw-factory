@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Usage: to-apply <planned-writes.json> <batch>
+# The writes check of the explore task (docs/factory-design.md §8b): decides
+# what its apply step writes, from the writes the entrypoint planned
+# (src/explore/plan.ts) and the batch the run claimed, a JSON list of ticket
+# numbers. Prints one JSON object, {writes: [{ticket, comment, remove, add}],
+# summary}: per ticket, the finding to comment and the label move to make, in
+# order, and the line for the log and the job summary once they are made. The
+# workflow step makes the GitHub calls.
+#
+# Each write must be exactly a non-empty comment and a move from
+# `agent:in-progress` to `agent:ready` or `agent:needs-human`, on a claimed
+# ticket, at most one per ticket. Anything else (a close, another label, a
+# ticket outside the batch) is refused (exit 2), so not a single write is made.
+set -euo pipefail
+planned="${1:?usage: to-apply <planned-writes.json> <batch>}" batch="${2:?usage: to-apply <planned-writes.json> <batch>}"
+
+jq -ce --argjson batch "$batch" '
+  if ($batch | type) == "array" and all($batch[]; type == "number")
+    and type == "array"
+    and all(.[]; type == "object"
+      and (keys == ["add", "comment", "remove", "ticket"])
+      and (.ticket as $t | $batch | index($t)) != null
+      and (.comment | type == "string" and . != "")
+      and .remove == "agent:in-progress"
+      and (.add == "agent:ready" or .add == "agent:needs-human"))
+    and (map(.ticket) | length == (unique | length))
+  then {
+    writes: map({ticket, comment, remove, add}),
+    summary: ("Posted \(length) finding\(if length == 1 then "" else "s" end): "
+      + "\(map(select(.add == "agent:ready")) | length) to Ready, "
+      + "\(map(select(.add == "agent:needs-human")) | length) to Needs human.")
+  }
+  else error("not a plan") end
+' "$planned" 2> /dev/null \
+  || { echo "$planned is not a list of planned explore writes for the batch $batch." >&2; exit 2; }

@@ -2,7 +2,7 @@
 # Usage: run-record trace <task>
 #        run-record summary <task>
 # Records one agent run (docs/factory-design.md §11), whatever it ended in;
-# <task> is implementer, review or architecture-scan. Run from the target
+# <task> is implementer, review, architecture-scan or explore. Run from the target
 # repo's checkout, by each task's last two steps.
 # - trace: writes the Langfuse trace's attributes to
 #   $RUNNER_TEMP/trace-attrs.json (scripts/langfuse/payloads reads them) and
@@ -12,7 +12,7 @@
 # - summary: prints the job summary's `### <Task> run` block.
 # Both read how the run ended the same way: the usage limit first, then the
 # job's status, then the implementer's route, review's outcome file (as the
-# post job will judge it) or whether the scan filed. The trace scores that as
+# post job will judge it), whether the scan filed or whether explore posted. The trace scores that as
 # done, needs-human, failed or usage-limited, with review's verdict.
 #
 # The facts come in as environment variables; a missing one reads as
@@ -22,9 +22,11 @@
 #   trace implementer: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUN_URL FACTORY_SHA EXECUTION_FILE OUT_DIR JOB_STATUS USAGE_LIMITED TICKET ROUTE PR_URL PR_NUMBER ROUND BASE_SHA
 #   trace review: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUN_URL FACTORY_SHA EXECUTION_FILE OUT_DIR JOB_STATUS USAGE_LIMITED TICKET PR_NUMBER BASE_TIP GH_TOKEN ALLOWLIST
 #   trace architecture-scan: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUN_URL FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED FILE_OUTCOME SCAN_SHA
+#   trace explore: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUN_URL FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED APPLY_OUTCOME TICKETS EXPLORE_SHA
 #   summary implementer: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE OUT_DIR JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL TICKET ROUTE PR_URL PR_NUMBER ROUND RUNS_TODAY DAILY_CAP CHAINED BASE_SHA
 #   summary review: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE OUT_DIR JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL TICKET PR_NUMBER HEAD_SHA BASE_TIP
 #   summary architecture-scan: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL FILE_OUTCOME SCAN_SHA DEFAULT_BRANCH
+#   summary explore: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL APPLY_OUTCOME TICKETS EXPLORE_SHA DEFAULT_BRANCH
 # Facts that may be empty by design: USAGE_LIMITED (not limited), ROUTE (no
 # route yet), PR_URL and PR_NUMBER (no PR), ROUND (not a rework), CHAINED
 # (not chained), TICKET for review (a PR naming no ticket), ARTIFACT_URL (no
@@ -42,8 +44,8 @@ case "$mode" in
   *) echo "Unknown mode '$mode': trace or summary." >&2; exit 2 ;;
 esac
 case "$task" in
-  implementer|review|architecture-scan) ;;
-  *) echo "Unknown task '$task': implementer, review or architecture-scan." >&2; exit 2 ;;
+  implementer|review|architecture-scan|explore) ;;
+  *) echo "Unknown task '$task': implementer, review, architecture-scan or explore." >&2; exit 2 ;;
 esac
 temp="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 execution="${EXECUTION_FILE:-}"
@@ -51,17 +53,23 @@ outcome_file="${OUT_DIR:-.factory-out}/outcome.json"
 langfuse_line="$temp/run-record-langfuse.md"
 # Written by the scan's filing step: what it filed, in one line.
 filed="$temp/filed.txt"
+# Written by explore's posting step: what it posted, in one line.
+applied="$temp/applied.txt"
 
 # The one reading of how the run ended, into $end: usage-limited or failed;
 # for the implementer done, needs-human or checks-changed; for review pass or
 # fail, the verdict the post job will post, with its status description in
-# $description; for the scan filed.
+# $description; for the scan filed; for explore applied.
 read_ending() {
   end=failed description=""
   if [ "${USAGE_LIMITED:-}" = "true" ]; then end=usage-limited; return; fi
   # Filed issues stay filed, whatever broke after the filing step.
   if [ "$task" = "architecture-scan" ] && [ "${FILE_OUTCOME:-}" = "success" ] && [ -s "$filed" ]; then
     end=filed; return
+  fi
+  # Posted findings stay posted, whatever broke after the posting step.
+  if [ "$task" = "explore" ] && [ "${APPLY_OUTCOME:-}" = "success" ] && [ -s "$applied" ]; then
+    end=applied; return
   fi
   if [ "${JOB_STATUS:-}" != "success" ]; then return; fi
   case "$task" in
@@ -82,7 +90,7 @@ score() {
   case "$end" in
     usage-limited|failed|needs-human) echo "$end" ;;
     checks-changed) echo "needs-human" ;;
-    done|filed) echo "done" ;;
+    done|filed|applied) echo "done" ;;
     pass|fail) echo "done $end" ;;
   esac
 }
@@ -105,6 +113,9 @@ outcome_line() {
     architecture-scan:usage-limited) echo "usage limit hit; nothing filed, the next scheduled scan is the retry" ;;
     architecture-scan:filed) head -n1 "$filed" ;;
     architecture-scan:failed) echo "\`failed\` (job ${JOB_STATUS:-unknown}); nothing filed by this step" ;;
+    explore:usage-limited) echo "usage limit hit; nothing posted, the batch stays \`agent:in-progress\`" ;;
+    explore:applied) head -n1 "$applied" ;;
+    explore:failed) echo "\`failed\` (job ${JOB_STATUS:-unknown}); nothing posted, the batch stays \`agent:in-progress\`" ;;
   esac
 }
 
@@ -114,6 +125,7 @@ base() {
     implementer) echo "${BASE_SHA:-HEAD}" ;;
     review) echo "${BASE_TIP:-HEAD}" ;;
     architecture-scan) echo "${SCAN_SHA:-HEAD}" ;;
+    explore) echo "${EXPLORE_SHA:-HEAD}" ;;
   esac
 }
 
@@ -131,7 +143,7 @@ review_round() {
 }
 
 trace() {
-  local outcome verdict ticket="" pr="" round="" skills="$temp/run-record-skills.txt"
+  local outcome verdict ticket="" tickets="" pr="" round="" skills="$temp/run-record-skills.txt"
   read -r outcome verdict <<< "$(score)" || true
   case "$task" in
     implementer)
@@ -141,14 +153,16 @@ trace() {
     review)
       ticket="${TICKET:-}" pr="${PR_NUMBER:-}" round="$(review_round)"
       ;;
+    # A batch: in no session, its tickets an attribute of their own.
+    explore) tickets="${TICKETS:-}" ;;
   esac
   "$here/run-summary" --skills "$task" "$outcome_file" "$here/.." "${FACTORY_SHA:-}" "$(base)" "$execution" \
     > "$skills" 2> /dev/null || : > "$skills"
   jq -n --rawfile skills "$skills" \
-    --arg task "$task" --arg repo "${GH_REPO:-}" --arg ticket "$ticket" --arg pr "$pr" \
+    --arg task "$task" --arg repo "${GH_REPO:-}" --arg ticket "$ticket" --arg tickets "$tickets" --arg pr "$pr" \
     --arg run_id "${GITHUB_RUN_ID:-}" --arg run_attempt "${GITHUB_RUN_ATTEMPT:-}" --arg run_url "${RUN_URL:-}" \
     --arg round "$round" --arg outcome "$outcome" --arg verdict "${verdict:-}" \
-    '{task: $task, repo: $repo, ticket: $ticket, pr: $pr, run_id: $run_id,
+    '{task: $task, repo: $repo, ticket: $ticket, tickets: $tickets, pr: $pr, run_id: $run_id,
       run_attempt: $run_attempt, run_url: $run_url, round: $round, outcome: $outcome,
       verdict: $verdict, skills: ($skills | split("\n") | map(select(. != "")))}' > "$temp/trace-attrs.json"
   "$here/langfuse/upload" "$execution" "$temp/trace-attrs.json" > "$langfuse_line" || true
@@ -185,6 +199,16 @@ architecture_scan_lines() {
   echo "### Architecture scan run"
   echo
   echo "- **Scanned:** \`${SCAN_SHA:-unknown}\` on ${DEFAULT_BRANCH:-unknown}"
+  echo "- **Outcome:** $(outcome_line)"
+}
+
+explore_lines() {
+  local batch=""
+  [ -z "${TICKETS:-}" ] || batch="$(sed -E 's/(^| )([0-9])/\1#\2/g; s/ /, /g' <<< "$TICKETS")"
+  echo "### Explore run"
+  echo
+  echo "- **Batch:** ${batch:-unknown}"
+  echo "- **Explored:** \`${EXPLORE_SHA:-unknown}\` on ${DEFAULT_BRANCH:-unknown}"
   echo "- **Outcome:** $(outcome_line)"
 }
 

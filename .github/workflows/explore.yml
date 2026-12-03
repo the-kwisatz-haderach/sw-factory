@@ -1,0 +1,266 @@
+# The explore task (docs/factory-design.md §8b), called by a target repo's
+# stub. Everything here runs in the target repo: its minutes, logs and
+# secrets.
+#
+# When an allowlisted human adds `agent:explore` to a ticket (Exploring), the
+# run takes a batch: the open Exploring tickets, oldest first, at most 5. With
+# none left (a run queued behind another took them), it ends there,
+# successfully, before any agent session. Otherwise it claims the batch
+# (`agent:explore` → `agent:in-progress`), and the agent reads each ticket's
+# whole thread and the code it would touch, and writes one finding per ticket.
+# The entrypoint checks the findings file and plans the writes; a writes check
+# refuses anything but a comment and a move out of In progress on a claimed
+# ticket; and a step posts each finding as one comment and moves the ticket to
+# `agent:ready` (an easy call) or `agent:needs-human`. Those writes use
+# GITHUB_TOKEN, whose events start no workflow run, so a ticket moved to Ready
+# waits for the implementer's chaining or its backstop (§13). Nothing here
+# ever closes a ticket or edits its body.
+#
+# The agent session runs in a bwrap sandbox, driven by the factory's
+# TypeScript entrypoint (ADR 0001): it sees the model token and nothing else
+# of the runner, reads the checkout without writing to it, and can't reach
+# GitHub. The job's GITHUB_TOKEN is used only on the runner: by the batch
+# read, the claim, the entrypoint's prep (the threads) and the posting step.
+#
+# A broken, timed-out or usage-limited run posts nothing and leaves a red run,
+# its batch in `agent:in-progress`; re-add `agent:explore` to retry.
+name: explore
+
+on:
+  workflow_call:
+    inputs:
+      allowlist:
+        description: >-
+          Comma-separated logins, no spaces, that may start a run. Checked
+          against who added the label, not who opened the ticket. Bots on it
+          start nothing here: adding agent:explore is a human trigger.
+        type: string
+        default: "the-kwisatz-haderach,claude[bot]"
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+      # Optional (§11): a run without them isn't traced, and says so.
+      LANGFUSE_PUBLIC_KEY:
+        required: false
+      LANGFUSE_SECRET_KEY:
+        required: false
+
+jobs:
+  explore:
+    # One trigger: an allowlisted human adds `agent:explore` to an issue.
+    # Any other label, a bot or someone off the allowlist starts nothing, so
+    # nobody else can spend the subscription's usage.
+    if: >-
+      (github.event_name == 'issues'
+        && github.event.action == 'labeled'
+        && github.event.label.name == 'agent:explore'
+        && !github.event.issue.pull_request
+        && contains(format(',{0},', inputs.allowlist), format(',{0},', github.triggering_actor))
+        && !endsWith(github.triggering_actor, '[bot]'))
+    runs-on: ubuntu-latest
+    # Not counted in the implementer's DAILY_CAP: its own brakes are the batch
+    # of 5 and this timeout (§10). The job and its steps are named apart from
+    # the implementer's, which runs-today counts by name.
+    timeout-minutes: 20
+    # One run at a time, none cancelled: a queued run meets the tickets the
+    # first claimed already moved on, and explores what is left. Only the
+    # events that can pass the `if` share the group, so a skipped stub job (a
+    # PR push, another label) can never take a pending run's slot. The
+    # allowlist check is left out, as the implementer's is.
+    concurrency:
+      group: >-
+        ${{ (github.event_name == 'issues' && github.event.label.name == 'agent:explore' && !github.event.issue.pull_request)
+          && 'factory-explore' || format('factory-explore-{0}', github.run_id) }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      # Read by the batch and the prep, written by the claim and the posting step.
+      issues: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Deliberately no job-level GH_TOKEN: each step that needs one sets its own.
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}
+    steps:
+      # The plugin comes from the exact commit of this running workflow, moved
+      # out of the workspace so the target checkout can't see or load it.
+      - name: Check out the factory plugin
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .factory-plugin
+          persist-credentials: false
+
+      - name: Move the factory plugin out of the workspace
+        run: |
+          mv .factory-plugin "$RUNNER_TEMP/factory"
+          echo "FACTORY=$RUNNER_TEMP/factory" >> "$GITHUB_ENV"
+
+      # Node and the entrypoint's packages, for picking the batch. The
+      # sandbox's own setup waits until there is a batch to explore.
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install the entrypoint
+        run: npm ci --prefix "$FACTORY" --no-audit --no-fund
+
+      # The entrypoint picks the batch (src/explore/prepare.ts): the open
+      # Exploring tickets, oldest first, at most 5. None left ends the run
+      # here, successfully. Fails the run if the issues can't be read.
+      - name: Pick the batch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          batch="$("$FACTORY/node_modules/.bin/tsx" "$FACTORY/src/explore/main.ts" --batch)"
+          if [ "$batch" = "[]" ]; then
+            echo "No ticket is Exploring. Nothing to explore." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "BATCH=$batch" >> "$GITHUB_ENV"
+            echo "TICKETS=$(jq -r 'join(" ")' <<< "$batch")" >> "$GITHUB_ENV"
+            echo "Batch: $batch"
+          fi
+
+      # Claimed before the session, so a run queued behind this one doesn't
+      # explore the same tickets again. Not named `Claim the ticket`:
+      # runs-today counts the implementer's claims by that name, and explore
+      # stays out of DAILY_CAP.
+      - name: Claim the batch
+        if: env.BATCH != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for ticket in $TICKETS; do
+            gh issue edit "$ticket" --remove-label agent:explore --add-label agent:in-progress
+          done
+
+      # The default branch whatever ref the event names. Full history, for
+      # whether a ticket is already done. No persisted credentials: the agent
+      # can read the whole checkout, .git/config included.
+      - name: Check out the default branch
+        if: env.BATCH != ''
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.DEFAULT_BRANCH }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Its own step, before the session, so the trace and the job summary
+      # have it even when the session fails or times out: the commit explored,
+      # whose skills (a target repo's own) the agent could load (§11).
+      - name: Record the explored commit
+        if: env.BATCH != ''
+        run: echo "EXPLORE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      - name: Set up the sandbox
+        if: env.BATCH != ''
+        run: '"$FACTORY/scripts/setup-sandbox" "$FACTORY"'
+
+      # The entrypoint (src/explore/main.ts) reads each batched ticket's whole
+      # thread, runs the agent session in bwrap (the model token its only
+      # variable, the checkout and the plugin read-only, Opus 5.5), checks the
+      # findings file and plans the writes into $RUNNER_TEMP/planned-writes.json.
+      # A findings file it can't reconcile fails this step, listing every
+      # problem, and nothing is written. It aborts the session 17 min after it
+      # started, prep included, so the transcript is still written; this
+      # step's timeout only backs that up.
+      - name: Explore
+        id: explore
+        if: env.BATCH != ''
+        timeout-minutes: 18
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: '"$FACTORY/node_modules/.bin/tsx" "$FACTORY/src/explore/main.ts"'
+
+      # A run that ended on the usage limit fails the job whatever the agent
+      # step's own outcome, so nothing is posted (§10).
+      # CLAUDE_CODE_RETRY_WATCHDOG is never passed into the sandbox, so the
+      # agent fails fast at the limit rather than waiting out the reset.
+      - name: Check for the usage limit
+        id: usage
+        if: always() && steps.explore.outcome != 'skipped'
+        env:
+          EXECUTION_FILE: ${{ runner.temp }}/claude-execution-output.json
+        run: |
+          if "$FACTORY/scripts/usage-limited" "$EXECUTION_FILE"; then
+            echo "limited=true" >> "$GITHUB_OUTPUT"
+            echo "::error::The agent hit the subscription's usage limit (rate_limit); nothing posted."
+            exit 1
+          fi
+
+      # Posts each finding and moves its ticket (§8b), after the session and
+      # the usage check passed. `to-apply` refuses any write but a comment and
+      # a move from `agent:in-progress` to `agent:ready` or
+      # `agent:needs-human` on a claimed ticket before a single one is made;
+      # there is no close. GITHUB_TOKEN's events start no workflow run, so a
+      # move to Ready never starts the implementer. The comment goes first, so
+      # a ticket never reaches Ready without its finding. The log and the job
+      # summary get the counts only.
+      - name: Post the findings
+        id: apply
+        if: env.BATCH != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          decision="$("$FACTORY/scripts/explore/to-apply" "$RUNNER_TEMP/planned-writes.json" "$BATCH")"
+          while IFS= read -r write; do
+            ticket="$(jq -r .ticket <<< "$write")"
+            jq -r .comment <<< "$write" | gh issue comment "$ticket" --body-file - > /dev/null
+            gh issue edit "$ticket" --remove-label "$(jq -r .remove <<< "$write")" --add-label "$(jq -r .add <<< "$write")"
+          done < <(jq -c '.writes[]' <<< "$decision")
+          jq -r .summary <<< "$decision" | tee "$RUNNER_TEMP/applied.txt"
+
+      # The transcript, for seeing what the agent did (§11); `scripts/run-report`
+      # digests it. A missing file is tolerated. It, the trace and the job
+      # summary run after a failed, timed-out or cancelled agent step: its
+      # timeout is shorter than the job's, so they still get time.
+      - name: Upload the transcript
+        id: transcript
+        if: always() && steps.explore.outcome != 'skipped'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: explore-transcript-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/claude-execution-output.json
+          retention-days: 14
+          if-no-files-found: ignore
+
+      # One Langfuse trace per run (§11), in no session: a batch is several
+      # tickets, named in the trace's `tickets` attribute. Best-effort: missing
+      # keys, Langfuse down or its quota used up lose the trace and nothing
+      # else; the job summary says which. Only this step holds the keys.
+      - name: Trace the run in Langfuse
+        if: always() && steps.explore.outcome != 'skipped'
+        continue-on-error: true
+        # Inside the margin the agent step's timeout leaves the job (§13 item 16).
+        timeout-minutes: 2
+        env:
+          LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+          LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+          FACTORY_SHA: ${{ job.workflow_sha }}
+          EXECUTION_FILE: ${{ runner.temp }}/claude-execution-output.json
+          JOB_STATUS: ${{ job.status }}
+          USAGE_LIMITED: ${{ steps.usage.outputs.limited }}
+          APPLY_OUTCOME: ${{ steps.apply.outcome }}
+        run: '"$FACTORY/scripts/run-record" trace explore'
+
+      # Deterministic, from what the steps above recorded, read by
+      # scripts/run-record the same way as the trace. A run that didn't get
+      # through posting reads as `failed`.
+      - name: Write the job summary
+        if: always() && env.BATCH != ''
+        env:
+          FACTORY_SHA: ${{ job.workflow_sha }}
+          EXECUTION_FILE: ${{ runner.temp }}/claude-execution-output.json
+          JOB_STATUS: ${{ job.status }}
+          USAGE_LIMITED: ${{ steps.usage.outputs.limited }}
+          APPLY_OUTCOME: ${{ steps.apply.outcome }}
+          ARTIFACT_NAME: explore-transcript-${{ github.run_attempt }}
+          ARTIFACT_URL: ${{ steps.transcript.outputs.artifact-url }}
+        run: '"$FACTORY/scripts/run-record" summary explore >> "$GITHUB_STEP_SUMMARY"'
