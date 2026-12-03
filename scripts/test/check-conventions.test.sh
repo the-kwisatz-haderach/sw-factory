@@ -123,5 +123,63 @@ expect_output "a split table at the end of a skill file is named" \
   "skills/task/REF.md:4: table row after a blank line with no header separator under it: a blank line splits the table" \
   "$check" "$tmp"
 rm "$tmp/skills/task/REF.md"
+# GitHub writes: decide in a script, act in the workflow (CODING_STANDARDS.md).
+# writer <path> <body>: a script that follows the other conventions.
+writer() { script "$1" "$(printf '#!/usr/bin/env bash\n# Usage: writer\nset -euo pipefail\n%s' "$2")"; }
+writes='gh issue create --title t --body b
+gh pr comment 1 --body b
+gh issue edit 1 --add-label x
+gh label create x --color 000000
+gh release upload v1 file
+gh secret set NAME -R o/r
+gh variable delete NAME
+gh repo edit o/r --add-topic x
+gh workflow run factory.yml
+gh run rerun 1
+gh project item-edit --id x
+gh api -X POST repos/o/r/issues
+gh api --method PATCH repos/o/r/issues/1
+gh api repos/o/r/issues -f title=t
+gh api repos/o/r/labels --input body.json'
+while IFS= read -r command; do
+  writer scripts/task/write "$command"
+  expect_output "a GitHub write is named: $command" \
+    "scripts/task/write:4: writes to GitHub; decide in a script and act in the workflow, or allowlist it in check-conventions" \
+    "$check" "$tmp"
+done <<< "$writes"
+rm "$tmp/scripts/task/write"
+
+writer scripts/task/split 'gh api "repos/o/r/contents/x" \
+  -f branch=b \
+  -f content=c'
+expect_output "a write whose fields sit on continuation lines is named at its first line" \
+  "scripts/task/split:4: writes to GitHub; decide in a script and act in the workflow, or allowlist it in check-conventions" \
+  "$check" "$tmp"
+rm "$tmp/scripts/task/split"
+
+writer scripts/task/mutate 'gh api graphql -f id=x -f query='"'"'
+  mutation($id: ID!) { deleteProjectV2Item(input: {itemId: $id}) { clientMutationId } }'"'"
+expect_output "a GraphQL mutation is named" \
+  "scripts/task/mutate:4: writes to GitHub; decide in a script and act in the workflow, or allowlist it in check-conventions" \
+  "$check" "$tmp"
+rm "$tmp/scripts/task/mutate"
+
+writer scripts/task/read '# Values go to `gh secret set` on stdin.
+gh issue list -R o/r --label x --json number
+gh issue view 1 --json body
+gh pr list --state open
+gh api repos/o/r/issues --paginate
+gh api -X GET search/issues -f q=x
+gh api --method=GET search/issues -F per_page=100
+gh api graphql -f query='"'"'query { viewer { login } }'"'"'
+gh run download 1 -D out
+gh label list --json name'
+expect_status "GitHub reads, and a comment naming a write, pass" 0 "$check" "$tmp"
+rm "$tmp/scripts/task/read"
+
+writer scripts/opt-in 'gh pr create --title t --body b'
+printf '#!/usr/bin/env bash\n. "$here/lib.sh"\ngh issue create --title t\nfinish\n' > "$tmp/scripts/test/stub.test.sh"; chmod +x "$tmp/scripts/test/stub.test.sh"
+expect_status "an allowlisted script and a test file may write" 0 "$check" "$tmp"
+rm "$tmp/scripts/opt-in" "$tmp/scripts/test/stub.test.sh"
 
 finish
