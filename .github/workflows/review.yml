@@ -366,25 +366,10 @@ jobs:
           JOB_STATUS: ${{ job.status }}
           USAGE_LIMITED: ${{ steps.usage.outputs.limited }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          read -r outcome verdict <<< "$("$FACTORY/scripts/langfuse/outcome" review "$USAGE_LIMITED" "$JOB_STATUS" "$OUT_DIR/outcome.json")"
-          round=""
-          if [ -n "${TICKET:-}" ] && "$FACTORY/scripts/review/review-history" "$TICKET" "$PR_NUMBER" "$RUNNER_TEMP" 2> /dev/null; then
-            # The second field is the failure count, whichever the decision.
-            round="$("$FACTORY/scripts/review/rework-round" "$ALLOWLIST" 0 "$RUNNER_TEMP/events.json" "$RUNNER_TEMP/statuses.json" | cut -d' ' -f2)" || round=""
-          fi
-          "$FACTORY/scripts/run-summary" --skills review "$OUT_DIR/outcome.json" "$FACTORY" "$FACTORY_SHA" "$BASE_TIP" "$EXECUTION_FILE" \
-            > "$RUNNER_TEMP/skills.txt" || : > "$RUNNER_TEMP/skills.txt"
-          jq -n --rawfile skills "$RUNNER_TEMP/skills.txt" \
-            --arg repo "$GH_REPO" --arg ticket "${TICKET:-}" --arg pr "$PR_NUMBER" \
-            --arg run_id "$GITHUB_RUN_ID" --arg run_attempt "$GITHUB_RUN_ATTEMPT" --arg run_url "$RUN_URL" \
-            --arg round "$round" --arg outcome "$outcome" --arg verdict "${verdict:-}" \
-            '{task: "review", repo: $repo, ticket: $ticket, pr: $pr, run_id: $run_id,
-              run_attempt: $run_attempt, run_url: $run_url, round: $round, outcome: $outcome,
-              verdict: $verdict, skills: ($skills | split("\n") | map(select(. != "")))}' > "$RUNNER_TEMP/trace-attrs.json"
-          "$FACTORY/scripts/langfuse/upload" "$EXECUTION_FILE" "$RUNNER_TEMP/trace-attrs.json" > "$RUNNER_TEMP/langfuse.md"
+        run: '"$FACTORY/scripts/run-record" trace review'
 
-      # Deterministic, from what the steps above recorded. The verdict shown is
+      # Deterministic, from what the steps above recorded, read by
+      # scripts/run-record the same way as the trace. The verdict shown is
       # the one the post job will post; a missing or malformed outcome file
       # reads as `failed`, as the post job will judge it. The skills come from
       # the transcript's Skill calls, resolved against the base branch's
@@ -398,36 +383,7 @@ jobs:
           USAGE_LIMITED: ${{ steps.usage.outputs.limited }}
           ARTIFACT_NAME: review-transcript-${{ github.run_attempt }}
           ARTIFACT_URL: ${{ steps.transcript.outputs.artifact-url }}
-        run: |
-          if [ "$USAGE_LIMITED" = "true" ]; then
-            outcome="usage limit hit; \`factory/review\` set to \`error\`, not a verdict"
-          elif [ "$JOB_STATUS" != "success" ]; then
-            outcome="\`failed\` (job $JOB_STATUS)"
-          elif verdict="$("$FACTORY/scripts/review/read-outcome" "$OUT_DIR/outcome.json" "$RUNNER_TEMP/summary-description.txt" 2>/dev/null)"; then
-            outcome="review verdict \`$verdict\`, which the post job sets as \`factory/review\` (\"$(cat "$RUNNER_TEMP/summary-description.txt")\")"
-          else
-            outcome="\`failed\`: no valid outcome file, so the post job fails the run"
-          fi
-          {
-            echo "### Review run"
-            echo
-            echo "- **Ticket:** ${TICKET:+#}${TICKET:-unknown}"
-            echo "- **PR:** #$PR_NUMBER at \`$HEAD_SHA\`"
-            echo "- **Outcome:** $outcome"
-            "$FACTORY/scripts/run-figures" "$EXECUTION_FILE" \
-              || echo "- **Turns, tokens and cost:** could not be read"
-            "$FACTORY/scripts/run-summary" review "$OUT_DIR/outcome.json" "$FACTORY" "$FACTORY_SHA" "$BASE_TIP" "$EXECUTION_FILE" \
-              || echo "- **Skills run:** could not be read"
-            if [ -n "$ARTIFACT_URL" ]; then
-              echo "- **Transcript:** [$ARTIFACT_NAME]($ARTIFACT_URL), kept 14 days; the factory's \`scripts/run-report $GH_REPO $GITHUB_RUN_ID\` digests it"
-            else
-              echo "- **Transcript:** none (no execution file was uploaded)"
-            fi
-            # Empty if the trace step was cut off before its line.
-            if [ -s "$RUNNER_TEMP/langfuse.md" ]; then cat "$RUNNER_TEMP/langfuse.md"
-            else echo "- **Langfuse:** not traced (the trace step didn't finish)"
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: '"$FACTORY/scripts/run-record" summary review >> "$GITHUB_STEP_SUMMARY"'
 
   # Deterministic: no agent runs here. It posts the review as claude[bot] and
   # sets `factory/review` with GITHUB_TOKEN. A missing or malformed outcome or

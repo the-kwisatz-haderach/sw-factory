@@ -11,7 +11,7 @@
 //     file in $RUNNER_TEMP/scan-out/, the planned issues (a JSON list of
 //     {title, body, labels}) in $RUNNER_TEMP/planned-issues.json for the
 //     filing step, and the transcript at
-//     $RUNNER_TEMP/claude-execution-output.json. Exits 1 if the session fails
+//     $RUNNER_TEMP/<TRANSCRIPT_FILE>. Exits 1 if the session fails
 //     or the candidates file is missing or malformed.
 //   tsx src/architecture-scan/main.ts --dry-run --repo <local clone>
 //     On the owner's Mac (seatbelt, macOS 14+), with CLAUDE_CODE_OAUTH_TOKEN
@@ -27,6 +27,7 @@ import { exec } from "../exec.ts";
 import { CANDIDATES_FILE, describePlan, planIssues, type PlannedIssue } from "./plan.ts";
 import { prepareScanContext } from "./prepare.ts";
 import { scanSession } from "./session.ts";
+import { TRANSCRIPT_FILE } from "../transcript.ts";
 
 /**
  * The entrypoint's budget, prep included, so the session's abort always
@@ -59,7 +60,7 @@ async function runScan(r: ScanRun): Promise<PlannedIssue[]> {
     ...session,
     token: r.token,
     abortAfterMs: Math.max(startedAt + BUDGET_MS - Date.now(), 1),
-    transcriptPath: join(r.scratchDir, "claude-execution-output.json"),
+    transcriptPath: join(r.scratchDir, TRANSCRIPT_FILE),
     logPath: join(r.scratchDir, "sandcastle.log"),
   });
   let text: string;
@@ -107,7 +108,7 @@ async function dryRun(clone: string): Promise<void> {
     failure = e;
   }
   console.log(`Candidates file: ${join(scratchDir, "scan-out", CANDIDATES_FILE)}`);
-  console.log(`Transcript: ${join(scratchDir, "claude-execution-output.json")}`);
+  console.log(`Transcript: ${join(scratchDir, TRANSCRIPT_FILE)}`);
   console.log(`Scratch dir: ${scratchDir} (remove with: rm -rf ${scratchDir})`);
   if (failure !== undefined) throw failure;
 }

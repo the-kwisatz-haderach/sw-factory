@@ -78,7 +78,7 @@ github_writes() {
 }
 
 while IFS= read -r f; do
-  if head -1 "$f" | grep -q '^#!'; then
+  if grep -q '^#!' <<< "$(head -1 "$f")"; then
     [ -x "$f" ] || name "$f" "has a shebang but isn't executable"
   else
     [ ! -x "$f" ] || name "$f" "executable but has no shebang"
@@ -109,9 +109,9 @@ frontmatter() { awk 'NR == 1 && /^---$/ { on = 1; next } on && /^---$/ { exit } 
 for f in skills/*/SKILL.md; do
   [ -e "$f" ] || continue
   dir="$(basename "$(dirname "$f")")"
-  frontmatter "$f" | grep -qx "name: $dir" || name "$f" "name isn't '$dir'"
+  grep -qx "name: $dir" <<< "$(frontmatter "$f")" || name "$f" "name isn't '$dir'"
   if [ ! -e "skills/$dir/UPSTREAM.md" ]; then
-    frontmatter "$f" | grep -qx 'disable-model-invocation: true' \
+    grep -qx 'disable-model-invocation: true' <<< "$(frontmatter "$f")" \
       || name "$f" "factory-owned (no UPSTREAM.md) but lacks 'disable-model-invocation: true'"
   fi
 done

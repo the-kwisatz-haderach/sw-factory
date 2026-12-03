@@ -475,21 +475,10 @@ jobs:
           JOB_STATUS: ${{ job.status }}
           ROUTE: ${{ steps.outcome.outputs.route }}
           USAGE_LIMITED: ${{ steps.usage.outputs.limited }}
-        run: |
-          outcome="$("$FACTORY/scripts/langfuse/outcome" implementer "$USAGE_LIMITED" "$JOB_STATUS" "$ROUTE")"
-          pr="${PR_URL:+${PR_URL##*/}}"
-          "$FACTORY/scripts/run-summary" --skills implementer "$OUT_DIR/outcome.json" "$FACTORY" "$FACTORY_SHA" "${BASE_SHA:-HEAD}" "$EXECUTION_FILE" \
-            > "$RUNNER_TEMP/skills.txt" || : > "$RUNNER_TEMP/skills.txt"
-          jq -n --rawfile skills "$RUNNER_TEMP/skills.txt" \
-            --arg repo "$GH_REPO" --arg ticket "$TICKET" --arg pr "${pr:-${PR_NUMBER:-}}" \
-            --arg run_id "$GITHUB_RUN_ID" --arg run_attempt "$GITHUB_RUN_ATTEMPT" --arg run_url "$RUN_URL" \
-            --arg round "${ROUND:-0}" --arg outcome "$outcome" \
-            '{task: "implementer", repo: $repo, ticket: $ticket, pr: $pr, run_id: $run_id,
-              run_attempt: $run_attempt, run_url: $run_url, round: $round, outcome: $outcome,
-              verdict: "", skills: ($skills | split("\n") | map(select(. != "")))}' > "$RUNNER_TEMP/trace-attrs.json"
-          "$FACTORY/scripts/langfuse/upload" "$EXECUTION_FILE" "$RUNNER_TEMP/trace-attrs.json" > "$RUNNER_TEMP/langfuse.md"
+        run: '"$FACTORY/scripts/run-record" trace implementer'
 
-      # Deterministic, from what the steps above recorded. The skills come from
+      # Deterministic, from what the steps above recorded, read by
+      # scripts/run-record the same way as the trace. The skills come from
       # the transcript's Skill calls, not the agent's word, whenever the
       # transcript reads; BASE_SHA is what the run started from, so a
       # target-repo override is the one the agent loaded. A run that broke
@@ -505,43 +494,7 @@ jobs:
           USAGE_LIMITED: ${{ steps.usage.outputs.limited }}
           ARTIFACT_NAME: implementer-transcript-${{ github.run_attempt }}
           ARTIFACT_URL: ${{ steps.transcript.outputs.artifact-url }}
-        run: |
-          case "$USAGE_LIMITED:$JOB_STATUS:$ROUTE" in
-            true:*) outcome="usage limit hit; \`agent:ready\` again for the next backstop" ;;
-            *:success:done) outcome="\`done\`" ;;
-            *:success:needs-human) outcome="\`needs-human\`" ;;
-            *:success:checks-changed) outcome="\`needs-human\`: the branch changes \`CLAUDE.md\`'s \`## Checks\` section" ;;
-            *) outcome="\`failed\` (job ${JOB_STATUS}${ROUTE:+, after route \`$ROUTE\`})" ;;
-          esac
-          if [ -n "${PR_URL:-}" ]; then pr="$PR_URL"
-          elif [ -n "${PR_NUMBER:-}" ]; then pr="#$PR_NUMBER (continued; not updated by this run)"
-          else pr="none"
-          fi
-          {
-            echo "### Implementer run"
-            echo
-            echo "- **Ticket:** #$TICKET"
-            echo "- **PR:** $pr"
-            echo "- **Outcome:** $outcome"
-            if [ -n "${ROUND:-}" ]; then
-              echo "- **Rework:** round $ROUND, after a failed automated review"
-            fi
-            echo "- **Runs today:** $((${RUNS_TODAY:-0} + 1)) of $DAILY_CAP, this one included"
-            echo "- **Chained:** ${CHAINED:-no: the run did not end in \`done\` or \`needs-human\`, or broke after}"
-            "$FACTORY/scripts/run-figures" "$EXECUTION_FILE" \
-              || echo "- **Turns, tokens and cost:** could not be read"
-            "$FACTORY/scripts/run-summary" implementer "$OUT_DIR/outcome.json" "$FACTORY" "$FACTORY_SHA" "${BASE_SHA:-HEAD}" "$EXECUTION_FILE" \
-              || echo "- **Skills, ticket class and unrelated issues:** could not be read"
-            if [ -n "$ARTIFACT_URL" ]; then
-              echo "- **Transcript:** [$ARTIFACT_NAME]($ARTIFACT_URL), kept 14 days; the factory's \`scripts/run-report $GH_REPO $GITHUB_RUN_ID\` digests it"
-            else
-              echo "- **Transcript:** none (no execution file was uploaded)"
-            fi
-            # Empty if the trace step was cut off before its line.
-            if [ -s "$RUNNER_TEMP/langfuse.md" ]; then cat "$RUNNER_TEMP/langfuse.md"
-            else echo "- **Langfuse:** not traced (the trace step didn't finish)"
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: '"$FACTORY/scripts/run-record" summary implementer >> "$GITHUB_STEP_SUMMARY"'
 
   # A separate job, because a timed-out or cancelled job skips its own
   # failure() steps (docs/factory-design.md §13 item 4). Any run that claimed a

@@ -11,7 +11,7 @@
 //     CLAUDE_CODE_OAUTH_TOKEN; GH_TOKEN for gh's reads. Sets the `ticket`
 //     step output and TICKET for later steps, leaves the agent's two files in
 //     .factory-out/, diff-lines.tsv in $RUNNER_TEMP/verdict/ and the
-//     transcript at $RUNNER_TEMP/claude-execution-output.json. Exits 1 if
+//     transcript at $RUNNER_TEMP/<TRANSCRIPT_FILE>. Exits 1 if
 //     the context can't be prepared or the session fails.
 //   tsx src/review/main.ts --dry-run --repo <local clone> --pr <n>
 //     On the owner's Mac (seatbelt, macOS 14+), under their gh login and with
@@ -27,6 +27,7 @@ import { exec } from "../exec.ts";
 import { prepareReviewContext } from "./prepare.ts";
 import { OUT_DIR } from "../run-dirs.ts";
 import { reviewSession } from "./session.ts";
+import { TRANSCRIPT_FILE } from "../transcript.ts";
 
 /**
  * The entrypoint's budget, context prep included, so the session's abort
@@ -69,7 +70,7 @@ async function runReview(r: ReviewRun): Promise<{ transcriptPath: string }> {
     { pr: r.pr.number, ticket: context.ticket, mergeBase: context.mergeBase, baseRef: r.pr.baseRef, headSha: r.pr.headSha },
     { repoDir: r.repoDir, gitDir: context.gitDir, factoryDir: FACTORY_DIR },
   );
-  const transcriptPath = join(r.scratchDir, "claude-execution-output.json");
+  const transcriptPath = join(r.scratchDir, TRANSCRIPT_FILE);
   await runAgentSession({
     sandbox: r.sandbox,
     repoDir: r.repoDir,
@@ -156,7 +157,7 @@ async function dryRun(clone: string, pr: number): Promise<void> {
   } catch {
     console.log("No valid outcome file: the post job would fail the run.");
   }
-  console.log(`Transcript: ${join(scratchDir, "claude-execution-output.json")}`);
+  console.log(`Transcript: ${join(scratchDir, TRANSCRIPT_FILE)}`);
   console.log(`Checkout: ${worktree} (remove with: git -C ${clone} worktree remove --force ${worktree})`);
   if (failure !== undefined) throw failure;
 }

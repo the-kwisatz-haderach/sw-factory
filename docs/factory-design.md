@@ -588,23 +588,24 @@ Decided in [#16](https://github.com/the-kwisatz-haderach/sw-factory/issues/16).
   - **Session:** `<repo>#<ticket>`, so a ticket's implementer, review and rework runs read as one story. A review whose PR names no ticket is traced without a session.
   - **Attributes:**
     - target repo
-    - task (`implementer` / `review`)
+    - task (`implementer` / `review` / `architecture-scan`)
     - ticket number
     - PR number
     - Actions run id and URL
     - rework round (0–2)
-    - which version of each factory skill ran (factory or target override), the job summary's lines (`scripts/run-summary --skills`)
+    - which version of each factory skill ran (factory or target override), the job summary's lines (`scripts/run-summary --skills`, called by `run-record`)
   - **Scores:**
     - outcome (`done` / `needs-human` / `failed`, or `usage-limited` for a run re-queued at the usage limit, §10). A review with a verdict is `done`.
     - for reviews, the review verdict
   - Expected volume was ~150–300 units per run, well under the 50k/month cap. A unit is a trace, an observation or a score. Two runs on the test target repo (an implementer and a review) come to 18 and 40.
   - **Best-effort.** If Langfuse is down, its keys are missing or the quota is used up, the run carries on and the trace is lost. No retries, no job failure, no sampling.
   - Rejected: native OTel (beta, about twice the volume, sessions can't be grouped by ticket) and Langfuse's Stop hook (relies on SDK internals).
+- **One module records every run.** `scripts/run-record`, in bash so it still writes a summary for a run that broke before Node was set up, makes the trace (`run-record trace <task>`) and the job summary (`run-record summary <task>`), each from one workflow step. It reads how the run ended once, from the usage limit, the job's status and the implementer's route, review's outcome file or the scan's filing, and gives both the trace's outcome score and the summary's outcome line. Its facts come in as environment variables its usage header lists per task; a contract test checks each workflow sets them, and a missing one reads as `unknown` rather than failing the step.
 - **On GitHub, every run also gets:**
   - The transcript as a **run artifact**, `if: always()`, `retention-days: 14`, `continue-on-error`. A missing file is tolerated.
-  - A **job summary** written by a deterministic step, the job's last ([#34](https://github.com/the-kwisatz-haderach/sw-factory/issues/34)):
+  - A **job summary** written by a deterministic step, the job's last, with `scripts/run-record summary` ([#34](https://github.com/the-kwisatz-haderach/sw-factory/issues/34)):
     - ticket and PR
-    - outcome: `done`, `needs-human` or `failed` for the implementer; the review verdict or `failed` for a review
+    - outcome: `done`, `needs-human` or `failed` for the implementer; the review verdict or `failed` for a review; what was filed or `failed` for a scan; or that the run hit the usage limit
     - turns and duration, token and cost figures: the result message in the transcript (`scripts/run-figures`). A run cut short before its result says so.
     - the ticket class (implementer)
     - unrelated issues noticed (implementer)
