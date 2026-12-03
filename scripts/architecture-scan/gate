@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Usage: gate <owner/repo>
+# Asks GitHub for the repo's open architecture candidates and prints
+# `gate-decide`'s decision on them (docs/factory-design.md §8a): one JSON
+# object, {action: "proceed" | "skip", reason}. The decision is made there;
+# this script only reads GitHub, so GH_TOKEN must allow reading the issues.
+# Fails if they can't be read: a gate that can't see the candidates mustn't
+# scan.
+set -euo pipefail
+repo="${1:?usage: gate <owner/repo>}"
+here="$(cd "$(dirname "$0")" && pwd)"
+gh issue list -R "$repo" --state open --label architecture-candidate --limit 100 --json number \
+  | "$here/gate-decide"

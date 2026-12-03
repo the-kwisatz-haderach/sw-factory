@@ -66,7 +66,8 @@ jobs:
   # whose status can't be read is left for the next night rather than
   # risk reviewing a commit already ruled on. The review run checks again.
   backstop:
-    if: github.event_name == 'schedule'
+    # The stub's other cron is the architecture scan's.
+    if: github.event_name == 'schedule' && github.event.schedule != '0 3 */2 * *'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

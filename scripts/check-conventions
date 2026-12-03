@@ -7,7 +7,12 @@
 #   and runs under `set -euo pipefail`.
 # - a scripts/test/*.test.sh file sources lib.sh and ends with `finish`.
 # scripts/test/lib.sh and scripts/test/run are the harness, exempt from the
-# last two. Exits 1 if anything is named.
+# last two. Every skills/<name>/SKILL.md:
+# - declares `name: <name>` in its frontmatter, so `/factory:<name>` finds it.
+# - without an UPSTREAM.md (the factory's own: a task skill or a local one the
+#   owner runs) sets `disable-model-invocation: true`. Vendored skills stay
+#   model-invocable so a task skill can call them (design spec §6).
+# Exits 1 if anything is named.
 set -euo pipefail
 root="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 cd "$root"
@@ -35,5 +40,17 @@ while IFS= read -r f; do
       ;;
   esac
 done < <(find scripts -type f | sort)
+
+# frontmatter <file>: the lines between the opening and closing `---`.
+frontmatter() { awk 'NR == 1 && /^---$/ { on = 1; next } on && /^---$/ { exit } on' "$1"; }
+for f in skills/*/SKILL.md; do
+  [ -e "$f" ] || continue
+  dir="$(basename "$(dirname "$f")")"
+  frontmatter "$f" | grep -qx "name: $dir" || name "$f" "name isn't '$dir'"
+  if [ ! -e "skills/$dir/UPSTREAM.md" ]; then
+    frontmatter "$f" | grep -qx 'disable-model-invocation: true' \
+      || name "$f" "factory-owned (no UPSTREAM.md) but lacks 'disable-model-invocation: true'"
+  fi
+done
 
 [ "$violations" -eq 0 ]

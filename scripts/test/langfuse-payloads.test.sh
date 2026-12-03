@@ -141,6 +141,15 @@ review verdict fail" \
 expect_output "a review's trace is named for its PR" "review PR #34" \
   bash -c "$(declare -f spans); spans '$tmp/review.ndjson' | jq -r 'select(.spanId == \"0000000000000001\") | .name'"
 
+# A scan has no ticket or PR, so no session, and is scored on its outcome only.
+jq '.task = "architecture-scan" | .ticket = "" | .pr = "" | .round = ""' "$tmp/attrs.json" > "$tmp/scan-attrs.json"
+"$payloads" "$tmp/run.json" "$tmp/scan-attrs.json" > "$tmp/scan.ndjson" 2> /dev/null
+expect_output "a scan's trace is named for the task, tagged with it, and in no session" "architecture scan
+architecture-scan" \
+  bash -c "$(declare -f spans span attr); tmp='$tmp'; s=\"\$(spans '$tmp/scan.ndjson' | jq -c 'select(.spanId == \"0000000000000001\")')\"; jq -r .name <<< \"\$s\"; attr langfuse.trace.tags <<< \"\$s\"; attr langfuse.session.id <<< \"\$s\""
+expect_output "a scan is scored on its outcome" "outcome done" \
+  jq -r 'select(.path == "/api/public/scores") | "\(.body.name) \(.body.value)"' "$tmp/scan.ndjson"
+
 # Cut short: a call with no result, and no result message.
 jq '.[0:3]' "$tmp/run.json" > "$tmp/cut.json"
 "$payloads" "$tmp/cut.json" "$tmp/attrs.json" > "$tmp/cut.ndjson" 2> /dev/null

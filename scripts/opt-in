@@ -64,6 +64,14 @@ file_state() {
   else echo outdated
   fi
 }
+# stub_state <ref>: absent, or what opt-in-stub-state decides: current,
+# current-without-scan (the owner deleted the architecture-scan job) or
+# outdated.
+stub_state() {
+  if ! fetch "$1" "$STUB_PATH" "$tmp/stub"; then echo absent
+  else "$here/opt-in-stub-state" "$tmp/stub" "$STUB_TEMPLATE"
+  fi
+}
 
 # --- Read the repo -----------------------------------------------------------
 echo "Reading ${repo}…"
@@ -84,16 +92,17 @@ if [ "$mode" != rotate ]; then
     has_checks=true
   fi
 
-  stub="$(file_state "$default" "$STUB_PATH" "$STUB_TEMPLATE")"
+  stub="$(stub_state "$default")"
   triage="$(file_state "$default" "$TRIAGE_PATH" "$TRIAGE_TEMPLATE")"
 
   # The open PR from this mode's branch. An opt-in PR is current when its
-  # branch carries the templates; the plan ignores it for an opt-out PR.
+  # branch carries the templates, the stub with or without its scan job (an
+  # owner may delete it in the PR); the plan ignores it for an opt-out PR.
   number="$(gh pr list -R "$repo" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
   if [ -n "$number" ]; then
     current=true
     if [ "$mode" != opt-out ]; then
-      [ "$(file_state "$BRANCH" "$STUB_PATH" "$STUB_TEMPLATE")" = current ] || current=false
+      case "$(stub_state "$BRANCH")" in current|current-without-scan) ;; *) current=false ;; esac
       if [ "$triage" != absent ] && [ "$(file_state "$BRANCH" "$TRIAGE_PATH" "$TRIAGE_TEMPLATE")" != current ]; then
         current=false
       fi
@@ -187,12 +196,17 @@ act() { # <decision JSON>
   case "$(jq -r .action <<<"$decision")" in
     open-pr)
       reset_branch
-      put_file "$STUB_PATH" "$STUB_TEMPLATE"
+      local body=""
+      # Not over a stub whose scan job the owner deleted (opt-in-plan).
+      if jq -e '.files | index("stub")' <<<"$decision" > /dev/null; then
+        put_file "$STUB_PATH" "$STUB_TEMPLATE"
+        body="$opt_in_body"$'\n\n'
+      fi
       if jq -e '.files | index("triage")' <<<"$decision" > /dev/null; then
         put_file "$TRIAGE_PATH" "$TRIAGE_TEMPLATE"
-        opt_in_body+=$'\n\n'"Also replaces \`$TRIAGE_PATH\` with the factory's mapping of the triage roles to its \`agent:\` labels."
+        body+="Replaces \`$TRIAGE_PATH\` with the factory's mapping of the triage roles to its \`agent:\` labels."$'\n\n'
       fi
-      open_pr "$opt_in_body"$'\n\n'"Merge it, then run \`scripts/opt-in\` again to finish."
+      open_pr "${body}Merge it, then run \`scripts/opt-in\` again to finish."
       ;;
     open-opt-out-pr)
       reset_branch

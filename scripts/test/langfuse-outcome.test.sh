@@ -22,6 +22,12 @@ expect_output "review: no outcome file is failed" "failed" "$outcome" review "" 
 expect_output "review: a broken job is failed, whatever the file says" "failed" "$outcome" review "" failure "$tmp/pass.json"
 expect_output "review: the usage limit" "usage-limited" "$outcome" review true failure "$tmp/pass.json"
 
+# A scan has no outcome file: a run that got through filing is done, however
+# many candidates it filed.
+expect_output "architecture scan: a clean run is done" "done" "$outcome" architecture-scan "" success
+expect_output "architecture scan: a broken run is failed" "failed" "$outcome" architecture-scan "" failure
+expect_output "architecture scan: the usage limit" "usage-limited" "$outcome" architecture-scan true failure
+
 expect_status "an unknown task is refused" 2 "$outcome" other "" success "done"
 
 finish

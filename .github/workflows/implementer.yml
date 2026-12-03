@@ -55,7 +55,9 @@ jobs:
     # or rework, a dispatch with ticket, PR and round fired by a failed review
     # (review.yml's rework job). Both dispatches use GITHUB_TOKEN, so come from
     # github-actions[bot]. A dispatch with only a `pr` is review's backstop
-    # (review.yml), and must not claim a ticket.
+    # (review.yml), and must not claim a ticket. The stub's other cron, and a
+    # dispatch with no inputs by a human, are the architecture scan's
+    # (architecture-scan.yml).
     if: >-
       (github.event_name == 'issues'
         && github.event.action == 'labeled'
@@ -63,7 +65,7 @@ jobs:
         && !github.event.issue.pull_request
         && contains(format(',{0},', inputs.allowlist), format(',{0},', github.triggering_actor))
         && !endsWith(github.triggering_actor, '[bot]'))
-      || github.event_name == 'schedule'
+      || (github.event_name == 'schedule' && github.event.schedule != '0 3 */2 * *')
       || (github.event_name == 'workflow_dispatch'
         && !github.event.inputs.ticket
         && !github.event.inputs.pr
@@ -79,14 +81,14 @@ jobs:
     # replaces the older, which strands nothing, since every run takes the
     # oldest ready ticket (§7.5). Only the events that can pass the `if` share
     # the group, so a skipped stub job (a PR push, another label, review's
-    # backstop) can never take the pending slot from a real run. The actor
-    # checks are left out: an `agent:ready` from someone off the allowlist
-    # can still take it.
+    # backstop, the architecture scan) can never take the pending slot from a
+    # real run. The allowlist check is left out: an `agent:ready` from someone
+    # off it can still take the slot.
     concurrency:
       group: >-
         ${{ ((github.event_name == 'issues' && github.event.label.name == 'agent:ready' && !github.event.issue.pull_request)
-          || github.event_name == 'schedule'
-          || (github.event_name == 'workflow_dispatch' && !github.event.inputs.ticket && !github.event.inputs.pr)
+          || (github.event_name == 'schedule' && github.event.schedule != '0 3 */2 * *')
+          || (github.event_name == 'workflow_dispatch' && !github.event.inputs.ticket && !github.event.inputs.pr && github.triggering_actor == 'github-actions[bot]')
           || (github.event_name == 'workflow_dispatch' && github.event.inputs.ticket && github.event.inputs.pr && github.event.inputs.round))
           && 'factory-implementer' || format('factory-implementer-{0}', github.run_id) }}
       cancel-in-progress: false

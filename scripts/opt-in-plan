@@ -5,7 +5,8 @@
 #           "local_only"), has_checks (CLAUDE.md on the default branch has
 #           `## Checks`), topic (it carries sw-factory-target)},
 #    files: {stub, triage}: each "absent", "current" (the factory's template)
-#           or "outdated", on the default branch,
+#           or "outdated", on the default branch; the stub may also be
+#           "current-without-scan" (opt-in-stub-state),
 #    pr: null or {number, current}: the open opt-in PR, current when its
 #        branch carries the templates (opt-out: the open opt-out PR, and
 #        current is ignored),
@@ -18,7 +19,7 @@
 # object per line, in the spec's order of steps:
 #   {kind: "ok" | "note", reason}          done already, or worth knowing
 #   {kind: "do", action, reason, ...}      a write, with what's not right:
-#     open-pr (+ files: ["stub", "triage"?]), label (+ name, color,
+#     open-pr (+ files: ["stub"?, "triage"?]), label (+ name, color,
 #     description), set-secret (+ name), add-topic; for opt-out,
 #     remove-topic, open-opt-out-pr, delete-secret (+ name)
 #   {kind: "wait", reason}                 a PR to merge first, open already or
@@ -55,14 +56,18 @@ program="$(cat <<'JQ'
   def wait($r): {kind: "wait", reason: $r};
   def do($action; $r): {kind: "do", action: $action, reason: $r};
 
+  # A stub without its architecture-scan job is the owner's opt-out of the
+  # scan (docs/opt-in.md): current, and never put back by a PR.
   def stub_pr:
-    if .files.stub == "current" and (.files.triage == "absent" or .files.triage == "current") then
-      ok("The stub" + (if .files.triage == "current" then " and the triage mapping are" else " is" end) + " current on the default branch.")
+    (.files.stub == "current-without-scan") as $no_scan
+    | if (.files.stub == "current" or $no_scan) and (.files.triage == "absent" or .files.triage == "current") then
+      ok("The stub" + (if .files.triage == "current" then " and the triage mapping are" else " is" end) + " current on the default branch"
+        + (if $no_scan then ", without the architecture scan." else "." end))
     elif .pr != null and .pr.current then
       wait("Merge PR #\(.pr.number) (\"Opt in to the factory\"), then run again.")
     else
       do("open-pr"; "The stub" + (if .files.triage == "absent" then "" else " or the triage mapping" end) + " on the default branch isn't the factory's current one.")
-      + {files: (["stub"] + (if .files.triage == "absent" then [] else ["triage"] end))},
+      + {files: ((if $no_scan then [] else ["stub"] end) + (if .files.triage == "absent" then [] else ["triage"] end))},
       # --check has already reported it missing; apply has a PR to merge.
       if .mode == "check" then empty else wait("Merge the \"Opt in to the factory\" PR, then run again.") end
     end;

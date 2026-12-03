@@ -128,6 +128,13 @@ expect_output "a review without a transcript lists its skills as unknown" \
   "- **Skills run:** unknown (no transcript)" \
   review_summary "$tmp/review.json"
 
+# A scan has no outcome file: its skills come from the transcript alone.
+transcript "$tmp/t-scan.json" factory:architecture-scan factory:improve-codebase-architecture
+expect_output "a scan lists the transcript's skills, without the task skill" \
+  "$(printf '%s\n' '- **Skills run** (from the transcript):' \
+    "  - \`improve-codebase-architecture\`: factory (\`factory:improve-codebase-architecture\` at 0123456)")" \
+  bash -c "cd '$target' && '$run_summary' architecture-scan '$tmp/absent.json' '$factory' '$sha' '$base' '$tmp/t-scan.json'"
+
 expect_status "an unknown task fails rather than reading as a review" 2 \
   "$run_summary" reveiw "$tmp/review.json" "$factory" "$sha" "$base"
 

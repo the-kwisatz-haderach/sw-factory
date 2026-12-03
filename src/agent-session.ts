@@ -8,7 +8,8 @@
 // processes (its own PID namespace), so on the runner it can't reach the job's
 // GitHub or OIDC credentials (§13 item 18); Seatbelt can't hide host
 // processes, which a dry run on the owner's machine accepts. It writes the checkout, which is the worktree
-// (`head` strategy), except the paths given read-only.
+// (`head` strategy), except the paths given read-only, and the writable paths
+// given outside it.
 import { existsSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -29,6 +30,8 @@ export interface AgentSessionOptions {
   readonly cliArgs: readonly string[];
   /** Host paths the agent may read but not write. */
   readonly readOnlyPaths: readonly string[];
+  /** Host paths outside the checkout the agent may write, if any. */
+  readonly writablePaths?: readonly string[];
   /** `CLAUDE_CODE_OAUTH_TOKEN`, the only variable the sandbox gets. */
   readonly token: string;
   /** The session is aborted after this long, so the transcript still gets written. */
@@ -53,7 +56,10 @@ export async function runAgentSession(o: AgentSessionOptions): Promise<void> {
   }
 
   const env = { CLAUDE_CODE_OAUTH_TOKEN: o.token };
-  const mounts = o.readOnlyPaths.map((path) => ({ hostPath: path, sandboxPath: path, readonly: true }));
+  const mounts = [
+    ...o.readOnlyPaths.map((path) => ({ hostPath: path, sandboxPath: path, readonly: true })),
+    ...(o.writablePaths ?? []).map((path) => ({ hostPath: path, sandboxPath: path, readonly: false })),
+  ];
   const sandbox = o.sandbox === "bwrap" ? bwrap({ env, mounts }) : seatbelt({ env, mounts });
 
   const lines: StreamLine[] = [];

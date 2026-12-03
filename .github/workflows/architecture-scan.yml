@@ -1,0 +1,273 @@
+# The architecture scan task (docs/factory-design.md §8a), called by a target
+# repo's stub. Everything here runs in the target repo: its minutes, logs and
+# secrets.
+#
+# Every other day at 03:00 UTC, or when the owner dispatches the stub by hand
+# with no inputs, the run first asks GitHub whether any open issue carries
+# `architecture-candidate`. If one does, the run ends there, successfully,
+# before any agent session: at most two candidates are ever open. Otherwise
+# the agent scans the default branch for deepening opportunities with the
+# factory plugin and writes a ranked candidates file; the entrypoint plans the
+# top 1–2 `Strong` or `Worth exploring` candidates as issues, and a step files
+# them with GITHUB_TOKEN, labelled `architecture-candidate` and
+# `agent:needs-human`. Events made with GITHUB_TOKEN start no workflow run, so
+# filing never starts the implementer (§13). A scan with nothing worth filing
+# succeeds with 0 issues.
+#
+# The agent session runs in a bwrap sandbox, driven by the factory's
+# TypeScript entrypoint (ADR 0001): it sees the model token and nothing else
+# of the runner, reads the checkout without writing to it, and can't reach
+# GitHub. The job's GITHUB_TOKEN is used only on the runner, by the gate, the
+# entrypoint's prep (the closed candidates) and the filing step.
+#
+# There is no ticket, so no failure labelling: a broken, timed-out or
+# usage-limited scan leaves a red run, the usage limit named in the job
+# summary, and nothing on GitHub. The next scheduled run is the retry.
+name: architecture scan
+
+on:
+  workflow_call:
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: true
+      # Optional (§11): a run without them isn't traced, and says so.
+      LANGFUSE_PUBLIC_KEY:
+        required: false
+      LANGFUSE_SECRET_KEY:
+        required: false
+
+jobs:
+  scan:
+    # Two triggers: the stub's scan cron (its other cron is the implementer's
+    # and review's backstop), and a dispatch with no inputs by a human (one by
+    # github-actions[bot] is the implementer's chaining). Any other event skips.
+    if: >-
+      (github.event_name == 'schedule' && github.event.schedule == '0 3 */2 * *')
+      || (github.event_name == 'workflow_dispatch' && !github.event.inputs.ticket && !github.event.inputs.pr && github.triggering_actor != 'github-actions[bot]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # One scan at a time; a second waits, then meets the first's candidates at
+    # the gate. Only the events that can pass the `if` share the group, so a
+    # skipped stub job can never take a pending scan's slot.
+    concurrency:
+      group: >-
+        ${{ ((github.event_name == 'schedule' && github.event.schedule == '0 3 */2 * *')
+          || (github.event_name == 'workflow_dispatch' && !github.event.inputs.ticket && !github.event.inputs.pr && github.triggering_actor != 'github-actions[bot]'))
+          && 'factory-architecture-scan' || format('factory-architecture-scan-{0}', github.run_id) }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      # Read by the gate and the prep, written by the filing step only.
+      issues: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Deliberately no job-level GH_TOKEN: each step that needs one sets its own.
+      GH_REPO: ${{ github.repository }}
+      # A schedule event carries no repository, but runs on the default branch.
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}
+    steps:
+      # The plugin comes from the exact commit of this running workflow, moved
+      # out of the workspace so the target checkout can't see or load it.
+      - name: Check out the factory plugin
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .factory-plugin
+          persist-credentials: false
+
+      - name: Move the factory plugin out of the workspace
+        run: |
+          mv .factory-plugin "$RUNNER_TEMP/factory"
+          echo "FACTORY=$RUNNER_TEMP/factory" >> "$GITHUB_ENV"
+
+      # Fails the run if the issues can't be read: a scan that can't see the
+      # open candidates mustn't file more.
+      - name: Skip while a candidate is open
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          decision="$("$FACTORY/scripts/architecture-scan/gate" "$GH_REPO")"
+          reason="$(jq -r .reason <<< "$decision")"
+          if [ "$(jq -r .action <<< "$decision")" = proceed ]; then
+            echo "$reason"
+            echo "SCAN=true" >> "$GITHUB_ENV"
+          else
+            echo "$reason Nothing to scan." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # The default branch whatever ref a dispatch named. Full history, for
+      # the hot spots. No persisted credentials: the agent can read the whole
+      # checkout, .git/config included.
+      - name: Check out the default branch
+        if: env.SCAN == 'true'
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.DEFAULT_BRANCH }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Its own step, before the session, so the trace and the job summary
+      # have it even when the scan step fails or times out: their "Scanned"
+      # line, and the commit whose skills (a target repo's own) the agent
+      # could load, for which version of each ran (§11).
+      - name: Record the scanned commit
+        if: env.SCAN == 'true'
+        run: echo "SCAN_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      # The sandbox's toolchain, outside the agent: Node for the entrypoint,
+      # then scripts/setup-sandbox. No factory-setup: the scan runs no code
+      # from the repo.
+      - name: Set up Node
+        if: env.SCAN == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Set up the sandbox
+        if: env.SCAN == 'true'
+        run: '"$FACTORY/scripts/setup-sandbox" "$FACTORY"'
+
+      # The entrypoint (src/architecture-scan/main.ts) reads the last closed
+      # candidates, runs the agent session in bwrap (the model token its only
+      # variable, the checkout and the plugin read-only, Opus 5.5), and plans
+      # the issues into $RUNNER_TEMP/planned-issues.json. It aborts the
+      # session 17 min after it started, prep included, so the transcript is
+      # still written; this step's timeout only backs that up.
+      - name: Scan
+        id: scan
+        if: env.SCAN == 'true'
+        timeout-minutes: 18
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: '"$FACTORY/node_modules/.bin/tsx" "$FACTORY/src/architecture-scan/main.ts"'
+
+      # A scan that ended on the usage limit fails the job whatever the agent
+      # step's own outcome, so nothing is filed (§10).
+      # CLAUDE_CODE_RETRY_WATCHDOG is never passed into the sandbox, so the
+      # agent fails fast at the limit rather than waiting out the reset.
+      - name: Check for the usage limit
+        id: usage
+        if: always() && steps.scan.outcome != 'skipped'
+        env:
+          EXECUTION_FILE: ${{ runner.temp }}/claude-execution-output.json
+        run: |
+          if "$FACTORY/scripts/usage-limited" "$EXECUTION_FILE"; then
+            echo "limited=true" >> "$GITHUB_OUTPUT"
+            echo "::error::The agent hit the subscription's usage limit (rate_limit); nothing filed."
+            exit 1
+          fi
+
+      # Files the planned issues (§8a), after the session and the usage check
+      # passed, so a broken scan files nothing. `to-file` refuses a plan with
+      # any labels but `architecture-candidate` and `agent:needs-human`
+      # before a single issue is filed. GITHUB_TOKEN's events start no
+      # workflow run, so a filed candidate never starts the implementer.
+      # Opt-in creates only the `agent:` labels, so the candidate label is
+      # made here on first use. The log and the job summary get the count
+      # only: they may be read more widely than the issues.
+      - name: File the architecture candidates
+        id: file
+        if: env.SCAN == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          decision="$("$FACTORY/scripts/architecture-scan/to-file" "$RUNNER_TEMP/planned-issues.json")"
+          if [ "$(jq '.issues | length' <<< "$decision")" -gt 0 ]; then
+            if ! gh label list --search architecture-candidate --limit 100 --json name \
+              | jq -e 'any(.[]; .name == "architecture-candidate")' > /dev/null; then
+              gh label create architecture-candidate --color 5319e7 \
+                --description "Filed by the architecture scan: grill it, then add agent:ready" > /dev/null
+            fi
+            while IFS= read -r issue; do
+              jq -r .body <<< "$issue" | gh issue create --title "$(jq -r .title <<< "$issue")" \
+                --label "$(jq -r '.labels | join(",")' <<< "$issue")" --body-file - > /dev/null
+            done < <(jq -c '.issues[]' <<< "$decision")
+          fi
+          jq -r .summary <<< "$decision" | tee "$RUNNER_TEMP/filed.txt"
+
+      # The transcript, for seeing what the agent did (§11); `scripts/run-report`
+      # digests it. A missing file is tolerated. It, the trace and the job
+      # summary run after a failed, timed-out or cancelled agent step: its
+      # timeout is shorter than the job's, so they still get time.
+      - name: Upload the transcript
+        id: transcript
+        if: always() && steps.scan.outcome != 'skipped'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: architecture-scan-transcript-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/claude-execution-output.json
+          retention-days: 14
+          if-no-files-found: ignore
+
+      # One Langfuse trace per run (§11), in no session: a scan has no ticket.
+      # Best-effort: missing keys, Langfuse down or its quota used up lose the
+      # trace and nothing else; the job summary says which. Only this step
+      # holds the keys.
+      - name: Trace the run in Langfuse
+        if: always() && steps.scan.outcome != 'skipped'
+        continue-on-error: true
+        # Inside the margin the agent step's timeout leaves the job (§13 item 16).
+        timeout-minutes: 2
+        env:
+          LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+          LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+          FACTORY_SHA: ${{ job.workflow_sha }}
+          EXECUTION_FILE: ${{ runner.temp }}/claude-execution-output.json
+          JOB_STATUS: ${{ job.status }}
+          USAGE_LIMITED: ${{ steps.usage.outputs.limited }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          outcome="$("$FACTORY/scripts/langfuse/outcome" architecture-scan "$USAGE_LIMITED" "$JOB_STATUS")"
+          "$FACTORY/scripts/run-summary" --skills architecture-scan "" "$FACTORY" "$FACTORY_SHA" "$SCAN_SHA" "$EXECUTION_FILE" \
+            > "$RUNNER_TEMP/skills.txt" || : > "$RUNNER_TEMP/skills.txt"
+          jq -n --rawfile skills "$RUNNER_TEMP/skills.txt" \
+            --arg repo "$GH_REPO" --arg run_id "$GITHUB_RUN_ID" --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg run_url "$RUN_URL" --arg outcome "$outcome" \
+            '{task: "architecture-scan", repo: $repo, ticket: "", pr: "", run_id: $run_id,
+              run_attempt: $run_attempt, run_url: $run_url, round: "", outcome: $outcome,
+              verdict: "", skills: ($skills | split("\n") | map(select(. != "")))}' > "$RUNNER_TEMP/trace-attrs.json"
+          "$FACTORY/scripts/langfuse/upload" "$EXECUTION_FILE" "$RUNNER_TEMP/trace-attrs.json" > "$RUNNER_TEMP/langfuse.md"
+
+      # Deterministic, from what the steps above recorded.
+      - name: Write the job summary
+        if: always() && env.SCAN == 'true'
+        env:
+          FACTORY_SHA: ${{ job.workflow_sha }}
+          EXECUTION_FILE: ${{ runner.temp }}/claude-execution-output.json
+          JOB_STATUS: ${{ job.status }}
+          USAGE_LIMITED: ${{ steps.usage.outputs.limited }}
+          FILE_OUTCOME: ${{ steps.file.outcome }}
+          ARTIFACT_NAME: architecture-scan-transcript-${{ github.run_attempt }}
+          ARTIFACT_URL: ${{ steps.transcript.outputs.artifact-url }}
+        run: |
+          if [ "$USAGE_LIMITED" = "true" ]; then
+            outcome="usage limit hit; nothing filed, the next scheduled scan is the retry"
+          elif [ "$FILE_OUTCOME" = "success" ] && [ -s "$RUNNER_TEMP/filed.txt" ]; then
+            outcome="$(cat "$RUNNER_TEMP/filed.txt")"
+          else
+            outcome="\`failed\` (job $JOB_STATUS); nothing filed by this step"
+          fi
+          {
+            echo "### Architecture scan run"
+            echo
+            echo "- **Scanned:** \`${SCAN_SHA:-unknown}\` on $DEFAULT_BRANCH"
+            echo "- **Outcome:** $outcome"
+            "$FACTORY/scripts/run-figures" "$EXECUTION_FILE" \
+              || echo "- **Turns, tokens and cost:** could not be read"
+            "$FACTORY/scripts/run-summary" architecture-scan "" "$FACTORY" "$FACTORY_SHA" "${SCAN_SHA:-HEAD}" "$EXECUTION_FILE" \
+              || echo "- **Skills run:** could not be read"
+            if [ -n "$ARTIFACT_URL" ]; then
+              echo "- **Transcript:** [$ARTIFACT_NAME]($ARTIFACT_URL), kept 14 days; the factory's \`scripts/run-report $GH_REPO $GITHUB_RUN_ID\` digests it"
+            else
+              echo "- **Transcript:** none (no execution file was uploaded)"
+            fi
+            # Empty if the trace step was cut off before its line.
+            if [ -s "$RUNNER_TEMP/langfuse.md" ]; then cat "$RUNNER_TEMP/langfuse.md"
+            else echo "- **Langfuse:** not traced (the trace step didn't finish)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
