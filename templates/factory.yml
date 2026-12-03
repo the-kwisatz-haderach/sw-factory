@@ -28,6 +28,12 @@ on:
       round:
         type: string
         required: false
+      # `task: explore` marks a dispatch as explore's (its chaining, or a run
+      # by hand), so neither the implementer nor the architecture scan takes
+      # it. No other dispatch sets it.
+      task:
+        type: string
+        required: false
   # The daily backstop: the implementer picks up the oldest ready ticket, and
   # review re-reviews every open agent PR whose head has no verdict.
   schedule:

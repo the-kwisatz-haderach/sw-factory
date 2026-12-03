@@ -40,10 +40,11 @@ jobs:
   scan:
     # Two triggers: the stub's scan cron (its other cron is the implementer's
     # and review's backstop), and a dispatch with no inputs by a human (one by
-    # github-actions[bot] is the implementer's chaining). Any other event skips.
+    # github-actions[bot] is the implementer's chaining). A dispatch with
+    # `task: explore` is explore's, by a human too. Any other event skips.
     if: >-
       (github.event_name == 'schedule' && github.event.schedule == '0 3 */2 * *')
-      || (github.event_name == 'workflow_dispatch' && !github.event.inputs.ticket && !github.event.inputs.pr && github.triggering_actor != 'github-actions[bot]')
+      || (github.event_name == 'workflow_dispatch' && !github.event.inputs.ticket && !github.event.inputs.pr && github.event.inputs.task != 'explore' && github.triggering_actor != 'github-actions[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # One scan at a time; a second waits, then meets the first's candidates at
@@ -52,7 +53,7 @@ jobs:
     concurrency:
       group: >-
         ${{ ((github.event_name == 'schedule' && github.event.schedule == '0 3 */2 * *')
-          || (github.event_name == 'workflow_dispatch' && !github.event.inputs.ticket && !github.event.inputs.pr && github.triggering_actor != 'github-actions[bot]'))
+          || (github.event_name == 'workflow_dispatch' && !github.event.inputs.ticket && !github.event.inputs.pr && github.event.inputs.task != 'explore' && github.triggering_actor != 'github-actions[bot]'))
           && 'factory-architecture-scan' || format('factory-architecture-scan-{0}', github.run_id) }}
       cancel-in-progress: false
     permissions:
