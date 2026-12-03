@@ -13,7 +13,7 @@ A repository the factory builds software in, after the repo has explicitly opted
 _Avoid_: project repo, client repo, downstream repo, consumer repo
 
 **Ticket state**:
-Where a ticket stands in the factory's flow, exactly one at a time: Triage (not yet handed to the factory), Ready (handed to the factory), In progress (a run has claimed it), In review (its PR waits for review), Needs human (waiting on purpose for a human to change or decide something first: an agent's question or give-up, a run the factory can't start or judge as things stand, or a proposal the factory filed that needs a human's decisions before it can be Ready), Failed (a run broke while working on it), Done.
+Where a ticket stands in the factory's flow, exactly one at a time: Triage (not yet handed to the factory), Exploring (handed to the factory to judge whether it has merit and is an easy call), Ready (handed to the factory), In progress (a run has claimed it), In review (its PR waits for review), Needs human (waiting on purpose for a human to change or decide something first: an agent's question or give-up, a run the factory can't start or judge as things stand, or a proposal the factory filed that needs a human's decisions before it can be Ready), Failed (a run broke while working on it), Done.
 _Avoid_: status, stage, column
 
 **Ticket class**:
@@ -23,6 +23,14 @@ _Avoid_: ticket type, category, kind
 **Architecture candidate**:
 A ticket the factory files proposing one deepening refactor in a target repo. It needs a human's decisions before it can be Ready.
 _Avoid_: architecture issue, improvement ticket, suggestion
+
+**Finding**:
+What an explore run concludes about one ticket: whether it has merit, what it would touch, whether it is an easy call, and what the owner should decide if it isn't. Posted on the ticket as one comment; the ticket body is never edited.
+_Avoid_: verdict (that is review's), triage result, plan, exploration
+
+**Easy call**:
+A finding that sends the ticket straight to Ready with no human in between: the ticket fits exactly one ticket class, has merit, can name its change and acceptance check without guessing, needs no ADR-worthy decision and contradicts no ADR, touches no checks, workflows or public interface it doesn't ask for, and leaves no question for the owner. Anything short of that goes to Needs human.
+_Avoid_: quick win, trivial ticket, auto-approve
 
 **Outcome file**:
 What the agent writes as the last act of its agent session, saying how it ended: done or stopped for a human (for an implementer run), pass or fail (for an automated review). It is the agent's claim, not yet checked.
