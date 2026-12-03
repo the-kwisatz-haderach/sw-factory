@@ -6,7 +6,8 @@
 #           `## Checks`), topic (it carries sw-factory-target)},
 #    files: {stub, triage}: each "absent", "current" (the factory's template)
 #           or "outdated", on the default branch; the stub may also be
-#           "current-without-scan" (opt-in-stub-state),
+#           "current-without-explore", "current-without-scan" or
+#           "current-without-explore-and-scan" (opt-in-stub-state),
 #    pr: null or {number, current}: the open opt-in PR, current when its
 #        branch carries the templates (opt-out: the open opt-out PR, and
 #        current is ignored),
@@ -56,18 +57,22 @@ program="$(cat <<'JQ'
   def wait($r): {kind: "wait", reason: $r};
   def do($action; $r): {kind: "do", action: $action, reason: $r};
 
-  # A stub without its architecture-scan job is the owner's opt-out of the
-  # scan (docs/opt-in.md): current, and never put back by a PR.
+  # A stub without its explore or architecture-scan job (or both) is the
+  # owner's opt-out of that task (docs/opt-in.md): current, and never put
+  # back by a PR.
   def stub_pr:
-    (.files.stub == "current-without-scan") as $no_scan
-    | if (.files.stub == "current" or $no_scan) and (.files.triage == "absent" or .files.triage == "current") then
+    (.files.stub | startswith("current-without-")) as $opted_out
+    | if (.files.stub == "current" or $opted_out) and (.files.triage == "absent" or .files.triage == "current") then
       ok("The stub" + (if .files.triage == "current" then " and the triage mapping are" else " is" end) + " current on the default branch"
-        + (if $no_scan then ", without the architecture scan." else "." end))
+        + if $opted_out then
+            ", without " + (.files.stub | ltrimstr("current-without-") | split("-and-")
+              | map({explore: "explore", scan: "the architecture scan"}[.]) | join(" and ")) + "."
+          else "." end)
     elif .pr != null and .pr.current then
       wait("Merge PR #\(.pr.number) (\"Opt in to the factory\"), then run again.")
     else
       do("open-pr"; "The stub" + (if .files.triage == "absent" then "" else " or the triage mapping" end) + " on the default branch isn't the factory's current one.")
-      + {files: ((if $no_scan then [] else ["stub"] end) + (if .files.triage == "absent" then [] else ["triage"] end))},
+      + {files: ((if $opted_out then [] else ["stub"] end) + (if .files.triage == "absent" then [] else ["triage"] end))},
       # --check has already reported it missing; apply has a PR to merge.
       if .mode == "check" then empty else wait("Merge the \"Opt in to the factory\" PR, then run again.") end
     end;
@@ -78,14 +83,15 @@ program="$(cat <<'JQ'
     {name: "agent:in-progress", color: "fbca04", description: "An implementer run has claimed this ticket"},
     {name: "agent:in-review", color: "1d76db", description: "PR open; waiting on automated review or the owner"},
     {name: "agent:needs-human", color: "d93f0b", description: "Handed back: change the ticket, then re-add agent:ready"},
-    {name: "agent:failed", color: "b60205", description: "The run broke; re-add agent:ready to retry"}
+    {name: "agent:failed", color: "b60205", description: "The run broke; re-add agent:ready to retry"},
+    {name: "agent:explore", color: "5319e7", description: "Queued for explore: does it have merit, and is it an easy call?"}
   ];
 
   def labels:
     (.labels | map({key: (.name | ascii_downcase), value: {color: (.color | ascii_downcase), description}})
       | from_entries) as $have
     | [factory_labels[] | select($have[.name] != {color, description})] as $todo
-    | if $todo == [] then ok("The five agent: labels are in place.")
+    | if $todo == [] then ok("The six agent: labels are in place.")
       else $todo[] | do("label"; "The \(.name) label is missing or differs from the factory's.") + .
       end;
 

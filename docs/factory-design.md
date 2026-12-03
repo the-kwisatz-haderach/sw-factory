@@ -220,13 +220,14 @@ Decided in [#9](https://github.com/the-kwisatz-haderach/sw-factory/issues/9) and
 - **A usage-limited run is not Failed.** It goes back to Ready ([§10](#10-brakes)).
 - **Ticket ↔ PR:** the PR body says `Closes #<n>`. When a PR closes **unmerged**, its ticket moves from `agent:in-review` to `agent:needs-human`, with a comment. **Built ([#33](https://github.com/the-kwisatz-haderach/sw-factory/issues/33)):** the stub forwards `pull_request: closed`, and review's `handback` job (`scripts/review/handback-ticket`, `handback-skip`) moves the ticket of an unmerged agent PR with `GITHUB_TOKEN`, so no run starts. It ignores merged PRs and non-agent PRs, and leaves alone a ticket that is closed or no longer `agent:in-review` ([§13](#13-verify-while-building) item 13). A broken review run leaves the ticket in `agent:in-review`, since the `error` status shows on the PR.
 - **Board:**
-  - The built-in Status field has 7 options mirroring the table, set by the sweep from labels only.
+  - The built-in Status field has 8 options mirroring the table, in its order (Exploring between Triage and Ready), set by the sweep from labels only. The Exploring option is added to the board by hand, once: until it exists, the sweep fails on each `agent:explore` ticket (`The Status field has no option 'Exploring'`).
   - The board holds tickets only (each PR shows on its ticket) and covers every open issue in every opted-in repo, grouped by repository.
 - **Triage-skill mapping** (in a target repo's `docs/agents/triage-labels.md`, if it has one):
   - `needs-triage` → no label
   - `needs-info` and `ready-for-human` → `agent:needs-human`
   - `ready-for-agent` → `agent:ready`
   - `wontfix` → close as "not planned"; the `wontfix` label isn't used
+  - no role maps to `agent:explore`: the owner adds it by hand to a ticket they want judged, typically a `needs-triage` one
 
 ## 6. Task instructions
 
@@ -571,7 +572,7 @@ These aren't tasks: no agent runs in them. They live in the **factory repo**, wh
 
 | Job | Trigger | Does | Token |
 | --- | --- | --- | --- |
-| Board sweep | hourly at :17 (`17 * * * *`), plus `workflow_dispatch`; the board lags the labels by up to an hour | Finds target repos by topic, adds every open issue to the board (`addProjectV2ItemById`, idempotent), sets Status from its `agent:` label (Triage when there's none), and moves closed tickets to Done. It writes only what differs, so an unchanged backlog costs no writes. 5-minute timeout. | classic PAT |
+| Board sweep | hourly at :17 (`17 * * * *`), plus `workflow_dispatch`; the board lags the labels by up to an hour | Finds target repos by topic, adds every open issue to the board (`addProjectV2ItemById`, idempotent), sets Status from its `agent:` label (Triage when there's none; `agent:explore` is Exploring, the 8th option, [§5](#5-ticket-states)), and moves closed tickets to Done. It writes only what differs, so an unchanged backlog costs no writes. 5-minute timeout. | classic PAT |
 | Rotation reminder | monthly (`41 7 1 * *`), plus `workflow_dispatch` | Opens a "Rotate credentials" issue at least 30 days before the shared expiry date ([§4](#4-identity-and-secrets)), unless one is open. 5-minute timeout. | `GITHUB_TOKEN` |
 
 - **Why hourly:** the board is a view the owner checks a few times a day, not a trigger, so an hour's lag costs nothing. The sweep reads the whole backlog each time, and the classic PAT shares the owner's GraphQL rate limit, so it shouldn't run more often than it's needed. Scheduled runs in a public repo are disabled after 60 days without activity in it; re-enable the workflow if the board goes stale.
@@ -677,7 +678,7 @@ The topic is the registry. The sweep and rotation script find target repos with 
   - `pull_request: [opened, synchronize, closed]`
   - `workflow_dispatch` (inputs: ticket, PR, round, task). Chaining sends none, rework ticket, PR and round, review's backstop only PR, all by `github-actions[bot]`; the owner's scan by hand sends none. Only explore sends `task` (`task: explore`), and the implementer and the scan both skip it, in their gates and their concurrency groups. A stub without the PR input makes the backstop's dispatch fail with a 422, and the backstop run fails.
   - `schedule` (`0 2 * * *`, and `0 3 */2 * *` for the architecture scan)
-- **Jobs:** four, calling `implementer.yml`, `review.yml`, `explore.yml` and `architecture-scan.yml` `@main`. Each job picks its task by event (an `agent:ready` label the implementer, an `agent:explore` label explore); the two crons are told apart by `github.event.schedule` (02:00 the backstop, `0 3 */2 * *` the scan). Deleting the `architecture-scan` job opts the repo out of the scan alone.
+- **Jobs:** four, calling `implementer.yml`, `review.yml`, `explore.yml` and `architecture-scan.yml` `@main`. Each job picks its task by event (an `agent:ready` label the implementer, an `agent:explore` label explore); the two crons are told apart by `github.event.schedule` (02:00 the backstop, `0 3 */2 * *` the scan). Deleting the `architecture-scan` job opts the repo out of the scan alone, and deleting the `explore` job out of explore alone; `scripts/opt-in-stub-state` counts a stub without either job, or both, as current, so opt-in never puts them back.
 - **Secrets:** passed explicitly.
 - **Permissions:** explicit per job: `contents`, `issues`, `pull-requests`, `statuses` and `actions` set to `write`, plus `id-token: write`, for the implementer and review; `contents: read` and `issues: write` for explore and the scan.
 
@@ -686,7 +687,7 @@ The topic is the registry. The sweep and rotation script find target repos with 
 1. **Refuses** unless `CLAUDE.md` with `## Checks` is on the default branch.
 2. **Refuses** a public repo unless `--allow-public` is passed. Checks that Actions is enabled.
 3. Opens a PR, "Opt in to the factory", adding the stub, plus the triage mapping if `docs/agents/triage-labels.md` exists.
-4. Creates the five `agent:` labels with `gh label create --force`, using colours and descriptions fixed by the factory.
+4. Creates the six `agent:` labels (`agent:explore` among them) with `gh label create --force`, using colours and descriptions fixed by the factory.
 5. Sets `CLAUDE_CODE_OAUTH_TOKEN` and the optional Langfuse keys from the owner's shell environment. They're never written to disk. **Fails** if `ANTHROPIC_API_KEY` exists as a secret or variable, and tells the owner to delete it; the script never deletes it itself.
 6. Checks that the official Claude GitHub App is installed on the repo. If it isn't, prints the install URL and stops. This is the **only manual step**. The installations API refuses a `gh` login ([§13](#13-verify-while-building) item 11), so the script tries it and, when it refuses, asks the owner. `--check` can't ask, so it reports the App as unconfirmed without failing.
 7. Adds the topic once the stub is on the default branch.

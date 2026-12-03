@@ -16,7 +16,8 @@ opted_in='{
     {"name": "agent:in-progress", "color": "fbca04", "description": "An implementer run has claimed this ticket"},
     {"name": "agent:in-review", "color": "1d76db", "description": "PR open; waiting on automated review or the owner"},
     {"name": "agent:needs-human", "color": "d93f0b", "description": "Handed back: change the ticket, then re-add agent:ready"},
-    {"name": "agent:failed", "color": "b60205", "description": "The run broke; re-add agent:ready to retry"}
+    {"name": "agent:failed", "color": "b60205", "description": "The run broke; re-add agent:ready to retry"},
+    {"name": "agent:explore", "color": "5319e7", "description": "Queued for explore: does it have merit, and is it an easy call?"}
   ],
   "secrets": ["CLAUDE_CODE_OAUTH_TOKEN"], "variables": [], "env": [],
   "app": "installed"
@@ -69,6 +70,17 @@ expect_output "a stub without the scan job is reported as such" \
   sh -c "jq -c '.files.stub = \"current-without-scan\"' | '$plan' | jq -r 'select(.reason | startswith(\"The stub\")) | .reason'" <<<"$opted_in"
 expect_output "a stub without the scan job and an outdated triage mapping: the PR carries the mapping only" '["triage"]' \
   files_of '.files.stub = "current-without-scan" | .files.triage = "outdated"'
+# Deleting the explore job opts out of explore the same way, alone or with
+# the scan.
+expect_output "a stub without the explore job needs nothing" "" decide '.files.stub = "current-without-explore"'
+expect_output "a stub without the explore job is reported as such" \
+  "The stub is current on the default branch, without explore." \
+  sh -c "jq -c '.files.stub = \"current-without-explore\"' | '$plan' | jq -r 'select(.reason | startswith(\"The stub\")) | .reason'" <<<"$opted_in"
+expect_output "a stub without both jobs is reported as such" \
+  "The stub is current on the default branch, without explore and the architecture scan." \
+  sh -c "jq -c '.files.stub = \"current-without-explore-and-scan\"' | '$plan' | jq -r 'select(.reason | startswith(\"The stub\")) | .reason'" <<<"$opted_in"
+expect_output "a stub without both jobs and an outdated triage mapping: the PR carries the mapping only" '["triage"]' \
+  files_of '.files.stub = "current-without-explore-and-scan" | .files.triage = "outdated"'
 expect_output "an open PR with the current files: waits for its merge" "wait
 wait" decide '.files.stub = "absent" | .repo.topic = false | .pr = {"number": 7, "current": true}'
 expect_output "the wait names the PR" "Merge PR #7 (\"Opt in to the factory\"), then run again." \
@@ -77,12 +89,14 @@ expect_output "an open PR with stale files is brought up to date" "do open-pr
 wait" \
   decide '.files.stub = "outdated" | .pr = {"number": 7, "current": false}'
 
-# Step 4: the five agent: labels, with the factory's colours and descriptions.
-expect_output "no labels: creates all five" "do label agent:ready
+# Step 4: the six agent: labels, with the factory's colours and descriptions.
+expect_output "no labels: creates all six" "do label agent:ready
 do label agent:in-progress
 do label agent:in-review
 do label agent:needs-human
-do label agent:failed" decide '.labels = []'
+do label agent:failed
+do label agent:explore" decide '.labels = []'
+expect_output "a repo opted in before explore gets agent:explore" "do label agent:explore" decide '.labels |= .[:5]'
 expect_output "a label is created with the factory's colour and description" \
   '{"name":"agent:failed","color":"b60205","description":"The run broke; re-add agent:ready to retry"}' \
   label_of '.labels = []' agent:failed
