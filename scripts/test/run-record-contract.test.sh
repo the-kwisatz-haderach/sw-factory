@@ -60,10 +60,15 @@ check() {
 check implementer.yml implement implementer
 check review.yml review review
 check architecture-scan.yml scan architecture-scan
+check explore.yml explore explore
 
 # The scan's Outcome line is what its filing step wrote, in a file of its own.
 expect_status "the scan's filing step writes the file run-record reads" 0 \
   grep -qF 'tee "$RUNNER_TEMP/filed.txt"' <<< "$(step "$(job architecture-scan.yml scan)" "File the architecture candidates")"
 expect_status "run-record reads that file" 0 grep -qx 'filed="$temp/filed.txt"' "$run_record"
+# Explore's, what its posting step wrote.
+expect_status "explore's posting step writes the file run-record reads" 0 \
+  grep -qF 'tee "$RUNNER_TEMP/applied.txt"' <<< "$(step "$(job explore.yml explore)" "Post the findings")"
+expect_status "run-record reads that file" 0 grep -qx 'applied="$temp/applied.txt"' "$run_record"
 
 finish

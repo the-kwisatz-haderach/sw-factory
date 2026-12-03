@@ -1,0 +1,249 @@
+// Write planning for the explore task (#69): turns the agent's findings file
+// into the writes for the claimed batch, one per ticket: its "Exploration
+// finding" comment and one label move out of `agent:in-progress`. This is the
+// one place explore's routing lives. The file is the agent's, so it is
+// untrusted input: it is checked whole, and any problem refuses every write,
+// listing every problem, so one inconsistent finding can't move a ticket. The
+// writes are the workflow's, with GITHUB_TOKEN. Nothing here ever closes a
+// ticket.
+
+/** The findings file, in the agent's output directory. */
+export const FINDINGS_FILE = "findings.json";
+
+export const MERITS = ["yes", "no", "unclear"] as const;
+
+/**
+ * The recommendations a finding may make. `close-not-planned` and
+ * `close-duplicate` are named in the findings file's contract but refused
+ * until the plan routes them.
+ */
+export const RECOMMENDATIONS = ["ready", "decide"] as const;
+
+/** The easy-call conditions, each recorded as {met, reason}, in the comment's order. */
+export const CONDITIONS = {
+  oneClass: "Fits exactly one ticket class",
+  nameableChange: "Names its change and acceptance check without guessing",
+  noAdrDecision: "Needs no ADR-worthy decision and contradicts no ADR",
+  noUnaskedChanges: "Touches no checks, workflows or public interface it doesn't ask for",
+  noOpenQuestions: "Leaves no question for the owner",
+} as const;
+type Condition = keyof typeof CONDITIONS;
+const CONDITION_KEYS = Object.keys(CONDITIONS) as Condition[];
+
+/** Every claimed ticket is in progress; a write moves it to one of these. */
+export const CLAIMED_LABEL = "agent:in-progress";
+export const READY_LABEL = "agent:ready";
+export const NEEDS_HUMAN_LABEL = "agent:needs-human";
+
+export interface PlannedWrite {
+  readonly ticket: number;
+  readonly comment: string;
+  readonly remove: typeof CLAIMED_LABEL;
+  readonly add: typeof READY_LABEL | typeof NEEDS_HUMAN_LABEL;
+}
+
+export type Plan = { readonly ok: true; readonly writes: PlannedWrite[] } | { readonly ok: false; readonly problems: string[] };
+
+interface Question {
+  readonly question: string;
+  readonly recommendedAnswer: string;
+}
+
+interface Finding {
+  readonly ticket: number;
+  readonly merit: (typeof MERITS)[number];
+  readonly ticketClass: string | null;
+  readonly conditions: Record<Condition, { readonly met: boolean; readonly reason: string }>;
+  readonly duplicateOf: number | null;
+  readonly touches: readonly string[];
+  readonly proposedChange: string;
+  readonly acceptanceCheck: string;
+  readonly questions: readonly Question[];
+  readonly recommendation: string;
+}
+
+export const FINDING_KEYS = [
+  "ticket", "merit", "ticketClass", "conditions", "duplicateOf", "touches",
+  "proposedChange", "acceptanceCheck", "questions", "recommendation",
+];
+
+/**
+ * The writes for the claimed batch, in its order, from the findings file's
+ * text; or every problem that refuses the file. `classes` are the
+ * implementer's ticket classes.
+ */
+export function planWrites(text: string, batch: readonly number[], classes: readonly string[]): Plan {
+  const problems: string[] = [];
+  const findings = parseFindings(text, classes, problems);
+  if (findings === undefined) return { ok: false, problems };
+
+  for (const ticket of batch) {
+    const count = findings.filter((f) => f.ticket === ticket).length;
+    if (count === 0) problems.push(`#${ticket} is in the batch but has no finding.`);
+    if (count > 1) problems.push(`#${ticket} has ${count} findings; it must have exactly one.`);
+  }
+  for (const f of findings) {
+    if (!batch.includes(f.ticket)) problems.push(`#${f.ticket} has a finding but isn't in the batch.`);
+    problems.push(...routingProblems(f));
+  }
+  if (problems.length > 0) return { ok: false, problems };
+
+  return {
+    ok: true,
+    writes: batch.map((ticket) => {
+      const f = findings.find((x) => x.ticket === ticket)!;
+      return {
+        ticket,
+        comment: render(f),
+        remove: CLAIMED_LABEL,
+        add: f.recommendation === "ready" ? READY_LABEL : NEEDS_HUMAN_LABEL,
+      };
+    }),
+  };
+}
+
+/** The plan in plain text, for the dry run to print. */
+export function describePlan(plan: Plan): string {
+  if (!plan.ok) return ["The findings file is refused:", ...plan.problems.map((p) => `- ${p}`), ""].join("\n");
+  return plan.writes
+    .map((w) => [`=== #${w.ticket}: ${w.remove} -> ${w.add}`, "", w.comment].join("\n"))
+    .join("\n");
+}
+
+/** Whether a well-formed finding's recommendation is one it may make. */
+function routingProblems(f: Finding): string[] {
+  const where = `#${f.ticket}`;
+  switch (f.recommendation) {
+    case "ready": {
+      const why: string[] = [];
+      if (f.merit !== "yes") why.push(`merit is "${f.merit}"`);
+      if (f.ticketClass === null) why.push("it has no ticket class");
+      const unmet = CONDITION_KEYS.filter((c) => !f.conditions[c].met);
+      if (unmet.length > 0) why.push(`${unmet.join(", ")} ${unmet.length === 1 ? "is" : "are"} not met`);
+      if (f.questions.length > 0) why.push("it has open questions");
+      return why.length === 0 ? [] : [`${where}: "ready" is refused: ${why.join("; ")}.`];
+    }
+    case "decide":
+      return f.questions.length === 0 ? [`${where}: "decide" needs at least one question with a recommended answer.`] : [];
+    default:
+      return [`${where}: recommendation "${f.recommendation}" is not routed yet; only ${RECOMMENDATIONS.join(" and ")} are.`];
+  }
+}
+
+function parseFindings(text: string, classes: readonly string[], problems: string[]): Finding[] | undefined {
+  let file: unknown;
+  try {
+    file = JSON.parse(text);
+  } catch {
+    problems.push("The findings file isn't JSON.");
+    return undefined;
+  }
+  if (!isObject(file) || !Array.isArray(file["findings"])) {
+    problems.push('The findings file has no "findings" list.');
+    return undefined;
+  }
+  problems.push(...unknownKeys(file, ["findings"], "The findings file"));
+  const findings: Finding[] = [];
+  file["findings"].forEach((f: unknown, i: number) => {
+    const found = parseFinding(f, `Finding ${i + 1}`, classes);
+    if (Array.isArray(found)) problems.push(...found);
+    else findings.push(found);
+  });
+  return problems.length > 0 ? undefined : findings;
+}
+
+/** A finding, or what is wrong with it. */
+function parseFinding(f: unknown, where: string, classes: readonly string[]): Finding | string[] {
+  if (!isObject(f)) return [`${where}: not an object.`];
+  if (Number.isInteger(f["ticket"]) && (f["ticket"] as number) > 0) where = `${where} (#${f["ticket"] as number})`;
+  const problems = unknownKeys(f, FINDING_KEYS, where);
+  const bad = (field: string, want: string) => problems.push(`${where}: "${field}" must be ${want}.`);
+  const isText = (v: unknown): v is string => typeof v === "string" && v.trim() !== "";
+  const isTicket = (v: unknown): v is number => Number.isInteger(v) && (v as number) > 0;
+
+  if (!isTicket(f["ticket"])) bad("ticket", "a ticket number");
+  if (!MERITS.some((m) => m === f["merit"])) bad("merit", MERITS.join(", ").replace(/, (?=[^,]*$)/, " or "));
+  if (f["ticketClass"] !== null && !classes.includes(f["ticketClass"] as string)) {
+    bad("ticketClass", `null or one of ${classes.join(", ")}`);
+  }
+  const conditions = f["conditions"];
+  if (!isObject(conditions)) {
+    bad("conditions", `an object of ${CONDITION_KEYS.join(", ")}`);
+  } else {
+    problems.push(...unknownKeys(conditions, CONDITION_KEYS, `${where}: "conditions"`));
+    for (const c of CONDITION_KEYS) {
+      const v = conditions[c];
+      if (!isObject(v) || typeof v["met"] !== "boolean" || !isText(v["reason"]) || Object.keys(v).length !== 2) {
+        bad(`conditions.${c}`, "{met: true or false, reason: a non-empty string}");
+      }
+    }
+  }
+  if (f["duplicateOf"] !== null && !isTicket(f["duplicateOf"])) bad("duplicateOf", "null or a ticket number");
+  const touches = f["touches"];
+  if (!Array.isArray(touches) || !touches.every(isText)) bad("touches", "a list of non-empty strings");
+  for (const field of ["proposedChange", "acceptanceCheck"]) {
+    if (!isText(f[field])) bad(field, "a non-empty string");
+  }
+  const questions = f["questions"];
+  if (
+    !Array.isArray(questions) ||
+    !questions.every(
+      (q) => isObject(q) && isText(q["question"]) && isText(q["recommendedAnswer"]) && Object.keys(q).length === 2,
+    )
+  ) {
+    bad("questions", "a list of {question, recommendedAnswer}, both non-empty strings");
+  }
+  if (typeof f["recommendation"] !== "string") bad("recommendation", "a string");
+
+  return problems.length > 0 ? problems : (f as unknown as Finding);
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** A misspelt key (`duplicate_of`) would silently drop what it holds. */
+function unknownKeys(o: Record<string, unknown>, keys: readonly string[], where: string): string[] {
+  return Object.keys(o)
+    .filter((k) => !keys.includes(k))
+    .map((k) => `${where}: unknown key "${k}".`);
+}
+
+function render(f: Finding): string {
+  const ready = f.recommendation === "ready";
+  return [
+    "## Exploration finding",
+    "",
+    ready
+      ? "**Recommendation:** Ready. This is an easy call: every condition below is met."
+      : "**Recommendation:** Needs human. This isn't an easy call: answer the questions below, then add `agent:ready`, or re-add `agent:explore` to explore it again with your answers.",
+    "",
+    `- **Merit:** ${f.merit}`,
+    `- **Ticket class:** ${f.ticketClass === null ? "none" : `\`${f.ticketClass}\``}`,
+    `- **Touches:** ${f.touches.length === 0 ? "nothing named" : f.touches.map((t) => `\`${t}\``).join(", ")}`,
+    ...(f.duplicateOf === null ? [] : [`- **Possible duplicate of:** #${f.duplicateOf}`]),
+    "",
+    "### Proposed change",
+    "",
+    f.proposedChange,
+    "",
+    "### Acceptance check",
+    "",
+    f.acceptanceCheck,
+    "",
+    "### Easy call",
+    "",
+    ...CONDITION_KEYS.map((c) => `- [${f.conditions[c].met ? "x" : " "}] **${CONDITIONS[c]}:** ${f.conditions[c].reason}`),
+    "",
+    ...(f.questions.length === 0
+      ? []
+      : [
+          "### Questions",
+          "",
+          ...f.questions.flatMap((q, i) => [`${i + 1}. ${q.question}`, `   **Recommended:** ${q.recommendedAnswer}`]),
+          "",
+        ]),
+    "---",
+    "",
+    "_Posted by the factory's explore run, which read the code and ran nothing: nothing here was reproduced._",
+    "",
+  ].join("\n");
+}

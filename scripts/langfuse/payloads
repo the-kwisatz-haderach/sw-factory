@@ -13,7 +13,7 @@
 #   review, the review verdict.
 # A unit is a trace, an observation or a score (Langfuse's billing).
 # <execution-file> is claude-code-action's: a JSON array of SDK messages.
-# <attrs.json>: {repo, task, ticket, pr, run_id, run_attempt, run_url, round,
+# <attrs.json>: {repo, task, ticket, tickets, pr, run_id, run_attempt, run_url, round,
 # skills: [lines], outcome, verdict}, all strings bar skills; empty for
 # unknown. The trace id is the run id and attempt in hex, so a re-upload
 # overwrites rather than duplicates.
@@ -24,7 +24,7 @@ file="${1:?usage: payloads <execution-file> <attrs.json>}" attrs="${2:?usage: pa
 
 refuse() { echo "$1" >&2; exit 2; }
 get() { jq -r --arg k "$1" '.[$k] // "" | tostring' "$attrs"; }
-case "$(get task)" in implementer|review|architecture-scan) ;; *) refuse "Unknown task '$(get task)'." ;; esac
+case "$(get task)" in implementer|review|architecture-scan|explore) ;; *) refuse "Unknown task '$(get task)'." ;; esac
 case "$(get outcome)" in done|needs-human|failed|usage-limited) ;; *) refuse "Unknown outcome '$(get outcome)'." ;; esac
 case "$(get verdict)" in ""|pass|fail) ;; *) refuse "Unknown review verdict '$(get verdict)'." ;; esac
 [[ "$(get run_id)" =~ ^[1-9][0-9]{0,15}$ ]] || refuse "Run id '$(get run_id)' is not a run id."
@@ -77,9 +77,10 @@ jq -c --slurpfile attrs "$attrs" '
   | ($a.ticket // "") as $ticket
   | (if $a.task == "review" then "review PR #\($a.pr)"
      elif $a.task == "architecture-scan" then "architecture scan"
+     elif $a.task == "explore" then "explore \(($a.tickets // "") | split(" ") | map(select(. != "") | "#\(.)") | join(" "))"
      else "implementer #\($ticket)" end) as $name
   | ([$m[] | select(.type == "result")] | last) as $result
-  | [ $a | {repo, task, ticket, pr, run_id, run_url, rework_round: .round, outcome, verdict,
+  | [ $a | {repo, task, ticket, tickets, pr, run_id, run_url, rework_round: .round, outcome, verdict,
               skills: ((.skills // []) | join("\n"))}
       | to_entries[] | select((.value // "") != "")
       | attr("langfuse.trace.metadata.\(.key)"; .value | tostring) ] as $meta

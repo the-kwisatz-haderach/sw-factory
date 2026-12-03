@@ -24,6 +24,7 @@ prepare() {
   rm -rf "$work"; mkdir -p "$work/.factory-out" "$work/temp"
   [ -z "${OUTCOME_JSON:-}" ] || printf '%s\n' "$OUTCOME_JSON" > "$work/.factory-out/outcome.json"
   [ -z "${FILED:-}" ] || printf '%s\n' "$FILED" > "$work/temp/filed.txt"
+  [ -z "${APPLIED:-}" ] || printf '%s\n' "$APPLIED" > "$work/temp/applied.txt"
   [ -z "${LANGFUSE_LINE:-}" ] || printf '%s\n' "$LANGFUSE_LINE" > "$work/temp/run-record-langfuse.md"
   [ -z "${TRANSCRIPT:-}" ] || printf '%s\n' "$TRANSCRIPT" > "$work/temp/transcript.json"
 }
@@ -198,6 +199,40 @@ expect_output "scan summary: the usage limit" \
   "- **Outcome:** usage limit hit; nothing filed, the next scheduled scan is the retry" \
   line Outcome summary architecture-scan
 
+explore=(GH_REPO=owner/target GITHUB_RUN_ID=7171 GITHUB_RUN_ATTEMPT=1
+  RUN_URL=https://example.test/owner/target/actions/runs/7171
+  FACTORY_SHA=0123456789abcdef0123456789abcdef01234567 EXPLORE_SHA=HEAD DEFAULT_BRANCH=main
+  JOB_STATUS=success USAGE_LIMITED= APPLY_OUTCOME=success "TICKETS=5 6"
+  ARTIFACT_NAME=explore-transcript-1 ARTIFACT_URL=)
+FACTS=("${explore[@]}")
+FILED='' APPLIED='Posted 2 findings: 1 to Ready, 1 to Needs human.'
+expect_output "explore summary: findings posted" "$(cat <<EOF
+### Explore run
+
+- **Batch:** #5, #6
+- **Explored:** \`HEAD\` on main
+- **Outcome:** Posted 2 findings: 1 to Ready, 1 to Needs human.
+- **Turns, tokens and cost:** no transcript
+- **Skills run:** unknown (no transcript)
+- **Transcript:** none (no execution file was uploaded)
+- **Langfuse:** not traced (the trace step didn't finish)
+EOF
+)" record summary explore
+FACTS=("${explore[@]}" JOB_STATUS=cancelled)
+expect_output "explore summary: posted, then cancelled, still says what it posted" \
+  "- **Outcome:** Posted 2 findings: 1 to Ready, 1 to Needs human." line Outcome summary explore
+APPLIED=''
+FACTS=("${explore[@]}" JOB_STATUS=failure APPLY_OUTCOME=skipped)
+expect_output "explore summary: a broken run" \
+  "- **Outcome:** \`failed\` (job failure); nothing posted, the batch stays \`agent:in-progress\`" \
+  line Outcome summary explore
+FACTS=("${explore[@]}" USAGE_LIMITED=true JOB_STATUS=failure APPLY_OUTCOME=skipped)
+expect_output "explore summary: the usage limit" \
+  "- **Outcome:** usage limit hit; nothing posted, the batch stays \`agent:in-progress\`" \
+  line Outcome summary explore
+FACTS=("${explore[@]}" TICKETS=)
+expect_output "explore summary: an unrecorded batch" "- **Batch:** unknown" line Batch summary explore
+
 # The trace: its attributes (scripts/langfuse/payloads reads them), then the
 # Langfuse line the summary prints. No keys here, so nothing is sent.
 url=https://example.test/owner/target/actions/runs
@@ -205,7 +240,7 @@ OUTCOME_JSON='' FILED='' LANGFUSE_LINE=''
 FACTS=("${implementer[@]}" ROUTE=done PR_URL=https://example.test/owner/target/pull/13)
 TRANSCRIPT='[{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Skill", "input": {"skill": "local-thing"}}]}}]'
 expect_output "implementer trace: a clean done, its PR and the skills from the transcript" \
-  '{"task":"implementer","repo":"owner/target","ticket":"12","pr":"13","run_id":"4242","run_attempt":"1","run_url":"'"$url"'/4242","round":"0","outcome":"done","verdict":"","skills":["`local-thing`: neither a target repo skill nor a factory skill"]}' \
+  '{"task":"implementer","repo":"owner/target","ticket":"12","tickets":"","pr":"13","run_id":"4242","run_attempt":"1","run_url":"'"$url"'/4242","round":"0","outcome":"done","verdict":"","skills":["`local-thing`: neither a target repo skill nor a factory skill"]}' \
   attrs implementer
 TRANSCRIPT=''
 expect_output "implementer trace: the Langfuse line, for the summary" \
@@ -216,11 +251,11 @@ expect_output "implementer trace: the summary prints that line" \
   last_line again summary implementer
 FACTS=("${implementer[@]}" ROUTE=checks-changed PR_NUMBER=13 ROUND=2)
 expect_output "implementer trace: a continued PR in a rework round, scored needs-human" \
-  '{"task":"implementer","repo":"owner/target","ticket":"12","pr":"13","run_id":"4242","run_attempt":"1","run_url":"'"$url"'/4242","round":"2","outcome":"needs-human","verdict":"","skills":[]}' \
+  '{"task":"implementer","repo":"owner/target","ticket":"12","tickets":"","pr":"13","run_id":"4242","run_attempt":"1","run_url":"'"$url"'/4242","round":"2","outcome":"needs-human","verdict":"","skills":[]}' \
   attrs implementer
 FACTS=("${implementer[@]}" JOB_STATUS=cancelled)
 expect_output "implementer trace: a broken run, no PR" \
-  '{"task":"implementer","repo":"owner/target","ticket":"12","pr":"","run_id":"4242","run_attempt":"1","run_url":"'"$url"'/4242","round":"0","outcome":"failed","verdict":"","skills":[]}' \
+  '{"task":"implementer","repo":"owner/target","ticket":"12","tickets":"","pr":"","run_id":"4242","run_attempt":"1","run_url":"'"$url"'/4242","round":"0","outcome":"failed","verdict":"","skills":[]}' \
   attrs implementer
 FACTS=("${implementer[@]}" USAGE_LIMITED=true JOB_STATUS=failure)
 expect_output "implementer trace: the usage limit" '"usage-limited"' \
@@ -239,7 +274,7 @@ JSON
 FACTS=("${review[@]}")
 OUTCOME_JSON='{"outcome": "fail", "reason": "breaks the build"}'
 expect_output "review trace: a fail verdict, in round 1" \
-  '{"task":"review","repo":"owner/target","ticket":"12","pr":"13","run_id":"5151","run_attempt":"2","run_url":"'"$url"'/5151","round":"1","outcome":"done","verdict":"fail","skills":[]}' \
+  '{"task":"review","repo":"owner/target","ticket":"12","tickets":"","pr":"13","run_id":"5151","run_attempt":"2","run_url":"'"$url"'/5151","round":"1","outcome":"done","verdict":"fail","skills":[]}' \
   attrs review
 OUTCOME_JSON='{"outcome": "pass"}'
 expect_output "review trace: a pass" '"done pass"' attrs review '"\(.outcome) \(.verdict)"'
@@ -261,7 +296,7 @@ expect_output "review trace: the usage limit has no verdict" '"usage-limited "' 
 OUTCOME_JSON='' FILED='Filed 1 architecture candidate.'
 FACTS=("${scan[@]}")
 expect_output "scan trace: filed is done, with no ticket, PR or round" \
-  '{"task":"architecture-scan","repo":"owner/target","ticket":"","pr":"","run_id":"6161","run_attempt":"1","run_url":"'"$url"'/6161","round":"","outcome":"done","verdict":"","skills":[]}' \
+  '{"task":"architecture-scan","repo":"owner/target","ticket":"","tickets":"","pr":"","run_id":"6161","run_attempt":"1","run_url":"'"$url"'/6161","round":"","outcome":"done","verdict":"","skills":[]}' \
   attrs architecture-scan
 FACTS=("${scan[@]}" JOB_STATUS=cancelled)
 expect_output "scan trace: filed, then cancelled, is done: the candidates are filed" '"done"' \
@@ -269,6 +304,15 @@ expect_output "scan trace: filed, then cancelled, is done: the candidates are fi
 FILED=''
 FACTS=("${scan[@]}" JOB_STATUS=failure FILE_OUTCOME=skipped)
 expect_output "scan trace: a broken scan" '"failed"' attrs architecture-scan .outcome
+
+APPLIED='Posted 2 findings: 1 to Ready, 1 to Needs human.'
+FACTS=("${explore[@]}")
+expect_output "explore trace: posted is done, in no session, with the batch's tickets" \
+  '{"task":"explore","repo":"owner/target","ticket":"","tickets":"5 6","pr":"","run_id":"7171","run_attempt":"1","run_url":"'"$url"'/7171","round":"","outcome":"done","verdict":"","skills":[]}' \
+  attrs explore
+APPLIED=''
+FACTS=("${explore[@]}" JOB_STATUS=failure APPLY_OUTCOME=skipped)
+expect_output "explore trace: a broken run" '"failed"' attrs explore .outcome
 
 expect_status "an unknown task is refused" 2 record summary other
 expect_status "an unknown mode is refused" 2 record report implementer

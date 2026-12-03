@@ -1,0 +1,58 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { exploreSession } from "./session.ts";
+
+const dirs = { repoDir: "/work/repo", outDir: "/tmp/explore/out", factoryDir: "/tmp/factory" };
+const threads = ["# #4: Totals are off\n\nBody.\n\n---\n\n**owner** commented:\n\nAn answer.\n\n", "# #9: Ticket 9\n\nBody 9.\n\n"];
+const session = exploreSession(dirs, [4, 9], threads);
+
+test("the prompt starts the explore skill with its output directory, the batch and each ticket's whole thread", () => {
+  assert.equal(
+    session.prompt,
+    [
+      "/factory:explore",
+      "Output directory: /tmp/explore/out/",
+      "Batch: #4, #9",
+      "",
+      "=== Ticket #4 ===",
+      "",
+      "# #4: Totals are off",
+      "",
+      "Body.",
+      "",
+      "---",
+      "",
+      "**owner** commented:",
+      "",
+      "An answer.",
+      "",
+      "=== Ticket #9 ===",
+      "",
+      "# #9: Ticket 9",
+      "",
+      "Body 9.",
+      "",
+    ].join("\n"),
+  );
+});
+
+test("explore runs on Opus", () => {
+  assert.equal(session.model, "claude-opus-5-5");
+});
+
+test("the CLI loads the plugin, adds the output directory and allows reading, read-only git, sub-agents and Write", () => {
+  assert.deepEqual(session.cliArgs, [
+    "--plugin-dir", "/tmp/factory",
+    "--add-dir", "/tmp/factory",
+    "--add-dir", "/tmp/explore/out",
+    "--append-system-prompt-file", "/tmp/factory/system.md",
+    "--allowedTools",
+    "Read,Glob,Grep,Skill,Agent,Task,TodoWrite,Write,Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(git ls-files:*),Bash(git rev-parse:*),Bash(ls:*),Bash(wc:*)",
+    "--disallowedTools", "Bash(git push:*),Bash(git commit:*),Bash(gh:*)",
+  ]);
+});
+
+test("the whole checkout and the plugin are read-only; only the output directory is writable", () => {
+  assert.deepEqual(session.readOnlyPaths, ["/tmp/factory", "/work/repo"]);
+  assert.deepEqual(session.writablePaths, ["/tmp/explore/out"]);
+});

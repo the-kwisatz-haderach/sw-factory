@@ -1,8 +1,9 @@
 # The factory stub. Copy it to a target repo as .github/workflows/factory.yml.
 # It only forwards: routing, the allowlist, timeouts and caps all live in the
 # factory's reusable workflows, so changing them never means touching this file.
-# To override the `allowlist` input, override it on both jobs with the same
-# value: review counts rework rounds from the implementer's owners.
+# To override the `allowlist` input, override it on the implementer, review
+# and explore jobs with the same value: review counts rework rounds from the
+# implementer's owners, and explore takes the same owners' labels.
 # To opt out of the architecture scan, delete the `architecture-scan` job; the
 # 03:00 cron then starts nothing.
 name: factory
@@ -60,6 +61,17 @@ jobs:
       statuses: write
       actions: write
       id-token: write
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      # Optional: without them, runs aren't traced in Langfuse.
+      LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+      LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+
+  explore:
+    uses: the-kwisatz-haderach/sw-factory/.github/workflows/explore.yml@main
+    permissions:
+      contents: read
+      issues: write
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       # Optional: without them, runs aren't traced in Langfuse.

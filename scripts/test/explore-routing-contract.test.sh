@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# The stub calls every task on every event, so each task's `if` routes.
+# Explore takes one event: an allowlisted human adds `agent:explore` to an
+# issue. Another label, a bot, someone off the allowlist or a PR must start
+# nothing, or anyone could spend the subscription's usage; and only the
+# implementer may take `agent:ready`. The concurrency group follows the same
+# split, so a skipped job never takes a real run's pending slot. This pins
+# those clauses, the job's timeouts and checkout, its stub job, and that it
+# stays out of the implementer's daily cap.
+set -u
+here="$(cd "$(dirname "$0")" && pwd)"
+. "$here/lib.sh"
+workflows="$here/../../.github/workflows"
+stub="$here/../../templates/factory.yml"
+
+job() { awk -v key="  $2:" '/^  [a-z-]+:$/ { in_job = ($0 == key) } in_job' "$1"; }
+# A block's text with the whitespace collapsed, for clauses spread over lines.
+flat() { tr -s ' \n' '  '; }
+# count <fixed string>: how often stdin holds it.
+count() { grep -oF "$1" | wc -l | tr -d ' '; }
+explore="$(job "$workflows/explore.yml" explore)"
+gate="$(awk '/^    if: >-$/ { s = 1; next } s && /^    [a-z-]+:/ { exit } s' <<< "$explore" | flat)"
+implement="$(job "$workflows/implementer.yml" implement)"
+
+expect_output "explore's gate and its concurrency group both take an agent:explore label on an issue" 2 \
+  count "github.event_name == 'issues' && github.event.label.name == 'agent:explore' && !github.event.issue.pull_request" \
+  < <(flat <<< "$explore" | sed "s/ && github.event.action == 'labeled'//")
+expect_status "explore's gate takes only a labeled event" 0 grep -qF "github.event.action == 'labeled'" <<< "$gate"
+expect_status "explore's gate takes only an allowlisted actor" 0 \
+  grep -qF "contains(format(',{0},', inputs.allowlist), format(',{0},', github.triggering_actor))" <<< "$gate"
+expect_status "explore's gate refuses a bot" 0 grep -qF "!endsWith(github.triggering_actor, '[bot]')" <<< "$gate"
+expect_output "explore's gate has no other trigger: no cron, no dispatch, no PR" 0 \
+  sh -c 'grep -oE "schedule|workflow_dispatch|pull_request'"'"'" | wc -l | tr -d " "' <<< "$gate"
+expect_output "explore's gate names one label" "agent:explore" \
+  sh -c "grep -oE \"label.name == '[^']+'\" | sed \"s/.*== '//; s/'\$//\"" <<< "$gate"
+expect_output "only the implementer takes agent:ready; it never takes agent:explore" 0 \
+  count "agent:explore" <<< "$implement"
+for wf in review.yml architecture-scan.yml; do
+  expect_output "$wf takes no issue event" 0 count "github.event_name == 'issues'" < "$workflows/$wf"
+done
+expect_status "a run waits for the one before; none is cancelled" 0 \
+  grep -qx '      cancel-in-progress: false' <<< "$explore"
+expect_status "the group is factory-explore" 0 grep -qF "&& 'factory-explore' ||" <<< "$explore"
+
+# The allowlist is the implementer's: one set of owners starts runs.
+default() { awk '/^      allowlist:$/ { in_input = 1 } in_input && /^        default:/ { print; exit }' "$workflows/$1"; }
+expect_status "explore defaults to the implementer's allowlist" 0 \
+  sh -c '[ -n "$1" ] && [ "$1" = "$2" ]' _ "$(default implementer.yml)" "$(default explore.yml)"
+
+# The entrypoint's budget is 17 min (src/explore/main.ts): the agent step
+# backs it up, and the job leaves the telemetry its margin.
+expect_status "the explore job times out at 20 min" 0 grep -qx '    timeout-minutes: 20' <<< "$explore"
+expect_status "the explore step times out at 18 min" 0 \
+  sh -c "awk '/^      - name: Explore$/ { s = 1 } s && /timeout-minutes:/ { print; exit }' | grep -qx '        timeout-minutes: 18'" <<< "$explore"
+checkout="$(awk '/^      - name: Check out the default branch$/ { s = 1; next } s && /^      - name: / { exit } s' <<< "$explore")"
+expect_status "the target checkout persists no credentials" 0 grep -qx '          persist-credentials: false' <<< "$checkout"
+
+# runs-today counts the implementer's runs by its job id and its claim step.
+expect_status "explore's job isn't named like the implementer's" 1 grep -qE '^  implement:$|^    name:' <<< "$explore"
+expect_status "explore's claim isn't named like the implementer's" 1 grep -qx '      - name: Claim the ticket' <<< "$explore"
+
+# The stub forwards the label event to an explore job of its own.
+stub_explore="$(job "$stub" explore)"
+expect_output "the stub's explore job calls the explore workflow" \
+  "    uses: the-kwisatz-haderach/sw-factory/.github/workflows/explore.yml@main" grep -E '^    uses:' <<< "$stub_explore"
+expect_output "the stub's explore job may read the code and write issues, nothing else" "contents: read
+issues: write" \
+  sh -c "awk '/^    permissions:$/ { p = 1; next } p && /^    [a-z]/ { p = 0 } p' | sed 's/^ *//'" <<< "$stub_explore"
+expect_output "the stub's explore job forwards the token and the optional Langfuse keys" \
+  "CLAUDE_CODE_OAUTH_TOKEN LANGFUSE_PUBLIC_KEY LANGFUSE_SECRET_KEY" \
+  sh -c "awk '/^    secrets:$/ { s = 1; next } s && /^      [A-Z_]+:/ { sub(/:.*/, \"\"); sub(/^ */, \"\"); print }' | paste -sd' ' -" <<< "$stub_explore"
+expect_status "the stub forwards issue labels" 0 \
+  grep -qx '    types: \[labeled\]' <<< "$(awk '/^  issues:$/ { getline; print }' "$stub")"
+finish

@@ -135,6 +135,12 @@ expect_output "a scan lists the transcript's skills, without the task skill" \
     "  - \`improve-codebase-architecture\`: factory (\`factory:improve-codebase-architecture\` at 0123456)")" \
   bash -c "cd '$target' && '$run_summary' architecture-scan '$tmp/absent.json' '$factory' '$sha' '$base' '$tmp/t-scan.json'"
 
+# Explore has no outcome file either, and its own skill isn't a step.
+transcript "$tmp/t-explore.json" factory:explore
+expect_output "an explore run lists the transcript's skills, without the task skill" \
+  "- **Skills run** (from the transcript): none" \
+  bash -c "cd '$target' && '$run_summary' explore '$tmp/absent.json' '$factory' '$sha' '$base' '$tmp/t-explore.json'"
+
 expect_status "an unknown task fails rather than reading as a review" 2 \
   "$run_summary" reveiw "$tmp/review.json" "$factory" "$sha" "$base"
 
