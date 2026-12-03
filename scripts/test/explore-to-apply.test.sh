@@ -37,4 +37,32 @@ echo '{}' > "$tmp/object.json"
 expect_output "not a list: refused" "exit 2 null" run "$tmp/object.json" '[7, 9]'
 expect_output "no planned-writes file: refused" "exit 2 null" run "$tmp/absent.json" '[7, 9]'
 expect_output "a batch that isn't a list of numbers: refused" "exit 2 null" run "$tmp/both.json" '7 9'
+
+# A split-out architecture candidate is handed back from Exploring to Needs
+# human, and only a candidate may be.
+# run3 <planned file> <batch> <candidates>: as run, with the candidates.
+run3() { local out; out="$("$to_apply" "$1" "$2" "$3" 2> /dev/null)"; echo "exit $? $(jq -c . <<< "${out:-null}")"; }
+back() { jq -nc --argjson t "$1" '{ticket: $t, comment: "## Not explored", remove: "agent:explore", add: "agent:needs-human"}'; }
+jq -s . <(back 6) <(back 12) > "$tmp/backs.json"
+expect_output "two candidates handed back: applied, in order, and counted" \
+'exit 0 {"writes":[{"ticket":6,"comment":"## Not explored","remove":"agent:explore","add":"agent:needs-human"},{"ticket":12,"comment":"## Not explored","remove":"agent:explore","add":"agent:needs-human"}],"summary":"Handed back 2 architecture candidates to Needs human."}' \
+  run3 "$tmp/backs.json" '[]' '[6, 12]'
+jq '.[:1]' "$tmp/backs.json" > "$tmp/back.json"
+expect_output "one candidate: singular" '"Handed back 1 architecture candidate to Needs human."' \
+  sh -c '"$1" "$2" "[]" "[6]" | jq .summary' _ "$to_apply" "$tmp/back.json"
+expect_output "findings and hand-backs together: both counted" \
+  '"Posted 1 finding: 1 to Ready, 0 to Needs human. Handed back 1 architecture candidate to Needs human."' \
+  sh -c 'jq -s add "$2" "$3" > "$4" && "$1" "$4" "[7]" "[6]" | jq .summary' _ "$to_apply" "$tmp/ready.json" "$tmp/back.json" "$tmp/mixed.json"
+expect_output "no candidates given: the findings alone, as before" \
+  "$(run "$tmp/both.json" '[7, 9]')" run3 "$tmp/both.json" '[7, 9]' '[]'
+expect_output "a hand-back with no candidates: refused" "exit 2 null" run "$tmp/back.json" '[6]'
+expect_output "a hand-back of a batched ticket that isn't a candidate: refused" "exit 2 null" run3 "$tmp/back.json" '[6]' '[12]'
+jq '.[0].add = "agent:ready"' "$tmp/back.json" > "$tmp/back-ready.json"
+expect_output "a candidate moved to Ready: refused" "exit 2 null" run3 "$tmp/back-ready.json" '[]' '[6]'
+jq '.[0].remove = "agent:in-progress"' "$tmp/back.json" > "$tmp/back-claimed.json"
+expect_output "a candidate moved out of In progress: refused" "exit 2 null" run3 "$tmp/back-claimed.json" '[]' '[6]'
+jq '.[0].comment = ""' "$tmp/back.json" > "$tmp/back-empty.json"
+expect_output "a hand-back without its comment: refused" "exit 2 null" run3 "$tmp/back-empty.json" '[]' '[6]'
+expect_output "a ticket both batched and a candidate: refused" "exit 2 null" run3 "$tmp/back.json" '[6]' '[6]'
+expect_output "candidates that aren't a list of numbers: refused" "exit 2 null" run3 "$tmp/back.json" '[]' '6'
 finish

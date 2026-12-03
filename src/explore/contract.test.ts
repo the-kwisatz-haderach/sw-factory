@@ -7,7 +7,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { ticketClasses } from "../implementer/outcome.ts";
-import { CONDITIONS, FINDING_KEYS, FINDINGS_FILE, MERITS, planWrites } from "./plan.ts";
+import { CONDITIONS, FINDING_KEYS, FINDINGS_FILE, MERITS, planWrites, RECOMMENDATIONS } from "./plan.ts";
+import { exploreSession } from "./session.ts";
 
 const root = resolve(import.meta.dirname, "../..");
 const read = (path: string) => readFileSync(resolve(root, path), "utf8");
@@ -20,7 +21,7 @@ test("the skill writes the findings file to the output directory", () => {
 });
 
 test("the skill's example findings file is one the planning accepts: an easy call and a decide", async () => {
-  const plan = planWrites(example, [4, 9], await ticketClasses(root));
+  const plan = planWrites(example, [4, 9], await ticketClasses(root), [4, 9]);
   assert.deepEqual(plan.ok ? plan.writes.map((w) => [w.ticket, w.add]) : plan.problems, [
     [4, "agent:ready"],
     [9, "agent:needs-human"],
@@ -43,7 +44,14 @@ test("the skill names the easy-call conditions and the merits the planning knows
 });
 
 test("the skill names the recommendations the planning routes", () => {
-  assert.ok(skill.includes("`recommendation`: `ready` or `decide`"));
+  assert.deepEqual(RECOMMENDATIONS, ["ready", "decide", "close-not-planned", "close-duplicate"]);
+  assert.ok(skill.includes("`recommendation`: `ready`, `decide`, `close-not-planned` or `close-duplicate`"));
+});
+
+test("the skill finds the open tickets under the heading the prompt gives them", () => {
+  const prompt = exploreSession({ repoDir: "/r", outDir: "/o", factoryDir: "/f" }, [4], [""], [{ number: 4, title: "T" }]).prompt;
+  assert.ok(prompt.includes("\n=== Open tickets ===\n\n#4: T\n"));
+  assert.ok(skill.includes("under `=== Open tickets ===`, every open ticket in the repo as `#<n>: <title>`"));
 });
 
 test("the skill lists the implementer's ticket classes", async () => {

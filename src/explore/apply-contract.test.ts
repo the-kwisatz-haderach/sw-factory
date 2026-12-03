@@ -9,7 +9,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { ticketClasses } from "../implementer/outcome.ts";
-import { CLAIMED_LABEL, NEEDS_HUMAN_LABEL, planWrites, READY_LABEL } from "./plan.ts";
+import { CLAIMED_LABEL, handBacks, NEEDS_HUMAN_LABEL, planWrites, READY_LABEL } from "./plan.ts";
 import { EXPLORE_LABEL } from "./prepare.ts";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -22,7 +22,7 @@ test("the writes check applies the entrypoint's plan as it is", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "apply-contract-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const example = /```json\n([\s\S]*?)```/.exec(skill)?.[1] ?? "";
-  const plan = planWrites(example, [4, 9], await ticketClasses(root));
+  const plan = planWrites(example, [4, 9], await ticketClasses(root), [4, 9]);
   assert.ok(plan.ok);
   // As main.ts writes it, with the batch as --batch prints it.
   writeFileSync(join(dir, "planned-writes.json"), JSON.stringify(plan.writes));
@@ -32,6 +32,30 @@ test("the writes check applies the entrypoint's plan as it is", async (t) => {
   });
 
   assert.deepEqual(JSON.parse(out), { writes: plan.writes, summary: "Posted 2 findings: 1 to Ready, 1 to Needs human." });
+});
+
+test("the writes check applies the hand-backs of split-out candidates as they are, and only theirs", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "apply-contract-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const writes = handBacks([6, 12]);
+  // As --hand-backs prints it, with the candidates as --batch prints them.
+  writeFileSync(join(dir, "hand-backs.json"), JSON.stringify(writes));
+  const check = (candidates: number[]) =>
+    execFileSync(
+      resolve(root, "scripts/explore/to-apply"),
+      [join(dir, "hand-backs.json"), "[]", JSON.stringify(candidates)],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+    );
+
+  assert.deepEqual(JSON.parse(check([6, 12])), { writes, summary: "Handed back 2 architecture candidates to Needs human." });
+  assert.throws(() => check([6]));
+});
+
+test("the workflow hands candidates back through the writes check, before the batch's session", () => {
+  const handBack = workflow.indexOf('"$FACTORY/src/explore/main.ts" --hand-backs > "$RUNNER_TEMP/hand-backs.json"');
+  assert.ok(handBack > 0);
+  assert.ok(workflow.includes(`"$FACTORY/scripts/explore/to-apply" "$RUNNER_TEMP/hand-backs.json" '[]' "$CANDIDATES"`));
+  assert.ok(handBack < workflow.indexOf("- name: Explore\n"));
 });
 
 test("the plan's labels are the ones the trigger, the claim and the writes check use", () => {

@@ -4,15 +4,26 @@ import { exploreSession } from "./session.ts";
 
 const dirs = { repoDir: "/work/repo", outDir: "/tmp/explore/out", factoryDir: "/tmp/factory" };
 const threads = ["# #4: Totals are off\n\nBody.\n\n---\n\n**owner** commented:\n\nAn answer.\n\n", "# #9: Ticket 9\n\nBody 9.\n\n"];
-const session = exploreSession(dirs, [4, 9], threads);
+const open = [
+  { number: 3, title: "Round totals per line" },
+  { number: 4, title: "Totals are off" },
+  { number: 9, title: "Ticket 9" },
+];
+const session = exploreSession(dirs, [4, 9], threads, open);
 
-test("the prompt starts the explore skill with its output directory, the batch and each ticket's whole thread", () => {
+test("the prompt starts the explore skill with its output directory, the batch, every open ticket's title and each batched ticket's whole thread", () => {
   assert.equal(
     session.prompt,
     [
       "/factory:explore",
       "Output directory: /tmp/explore/out/",
       "Batch: #4, #9",
+      "",
+      "=== Open tickets ===",
+      "",
+      "#3: Round totals per line",
+      "#4: Totals are off",
+      "#9: Ticket 9",
       "",
       "=== Ticket #4 ===",
       "",

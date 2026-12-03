@@ -1,6 +1,7 @@
 // What the explore task's agent session is given (#69): the prompt, the
 // model, the CLI's flags, and what the sandbox keeps read-only or writable.
 import { join } from "node:path";
+import type { OpenTicket } from "./prepare.ts";
 
 export interface ExploreSession {
   readonly prompt: string;
@@ -32,12 +33,18 @@ export function exploreSession(
   batch: readonly number[],
   /** Each batched ticket's thread as Markdown, in batch order. */
   threads: readonly string[],
+  /** Every open ticket, so a duplicate is judged against the whole backlog. */
+  openTickets: readonly OpenTicket[],
 ): ExploreSession {
   return {
     prompt: [
       "/factory:explore",
       `Output directory: ${dirs.outDir}/`,
       `Batch: ${batch.map((t) => `#${t}`).join(", ")}`,
+      "",
+      "=== Open tickets ===",
+      "",
+      ...openTickets.map((t) => `#${t.number}: ${t.title}`),
       "",
       ...batch.flatMap((t, i) => [`=== Ticket #${t} ===`, "", (threads[i] ?? "").trimEnd(), ""]),
     ].join("\n"),

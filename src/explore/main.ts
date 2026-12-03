@@ -6,9 +6,15 @@
 //
 // Usage:
 //   "$FACTORY/node_modules/.bin/tsx" "$FACTORY/src/explore/main.ts" --batch
-//     In the explore job. Reads GH_REPO and GH_TOKEN. Prints the batch, the
-//     open Exploring tickets oldest first, at most 5, as a JSON list of
-//     numbers: `[]` when none is Exploring.
+//     In the explore job. Reads GH_REPO and GH_TOKEN. Prints
+//     {"batch": [...], "candidates": [...]}: the batch, the open Exploring
+//     tickets oldest first, at most 5, architecture candidates left out; and
+//     the Exploring architecture candidates, which are never explored. Each
+//     is a JSON list of numbers, `[]` when there is none.
+//   "$FACTORY/node_modules/.bin/tsx" "$FACTORY/src/explore/main.ts" --hand-backs
+//     In the explore job. Reads CANDIDATES (the candidates --batch printed).
+//     Prints the writes that hand them back to Needs human (a JSON list of
+//     {ticket, comment, remove, add}) for the writes check.
 //   "$FACTORY/node_modules/.bin/tsx" "$FACTORY/src/explore/main.ts"
 //     In the explore job, from the target repo's checkout of its default
 //     branch, after the claim. Reads BATCH (the JSON list --batch printed),
@@ -32,7 +38,7 @@ import { parseArgs } from "node:util";
 import { runAgentSession, type SandboxKind } from "../agent-session.ts";
 import { exec } from "../exec.ts";
 import { ticketClasses } from "../implementer/outcome.ts";
-import { describePlan, FINDINGS_FILE, planWrites, type Plan } from "./plan.ts";
+import { describePlan, FINDINGS_FILE, handBacks, planWrites, type Plan } from "./plan.ts";
 import { prepareExploreContext, readBatch } from "./prepare.ts";
 import { exploreSession } from "./session.ts";
 import { TRANSCRIPT_FILE } from "../transcript.ts";
@@ -60,10 +66,10 @@ interface ExploreRun {
 /** Runs the session; the plan is only made if it ended well. */
 async function runExplore(r: ExploreRun): Promise<Plan> {
   const outDir = join(r.scratchDir, "explore-out");
-  const { headSha, threads } = await prepareExploreContext({
+  const { headSha, threads, openTickets } = await prepareExploreContext({
     repoDir: r.repoDir, outDir, repo: r.repo, factoryDir: FACTORY_DIR, batch: r.batch,
   });
-  const session = exploreSession({ repoDir: r.repoDir, outDir, factoryDir: FACTORY_DIR }, r.batch, threads);
+  const session = exploreSession({ repoDir: r.repoDir, outDir, factoryDir: FACTORY_DIR }, r.batch, threads, openTickets);
   console.log(`Exploring ${r.batch.map((t) => `#${t}`).join(", ")} in ${r.repo} at ${headSha}. The prompt:\n${session.prompt}`);
   await runAgentSession({
     sandbox: r.sandbox,
@@ -80,7 +86,7 @@ async function runExplore(r: ExploreRun): Promise<Plan> {
   } catch {
     throw new Error("The agent wrote no findings file.");
   }
-  return planWrites(text, r.batch, await ticketClasses(FACTORY_DIR));
+  return planWrites(text, r.batch, await ticketClasses(FACTORY_DIR), openTickets.map((t) => t.number));
 }
 
 function required(name: string): string {
@@ -89,13 +95,13 @@ function required(name: string): string {
   return value;
 }
 
-/** The batch the workflow claimed, as --batch printed it. */
-function claimedBatch(): number[] {
-  const batch: unknown = JSON.parse(required("BATCH"));
-  if (!Array.isArray(batch) || batch.length === 0 || !batch.every((t) => Number.isInteger(t) && t > 0)) {
-    throw new Error("BATCH is not a non-empty JSON list of ticket numbers.");
+/** A non-empty list of tickets the workflow passes back, as --batch printed it. */
+function tickets(name: "BATCH" | "CANDIDATES"): number[] {
+  const list: unknown = JSON.parse(required(name));
+  if (!Array.isArray(list) || list.length === 0 || !list.every((t) => Number.isInteger(t) && t > 0)) {
+    throw new Error(`${name} is not a non-empty JSON list of ticket numbers.`);
   }
-  return batch as number[];
+  return list as number[];
 }
 
 async function inActions(): Promise<void> {
@@ -104,7 +110,7 @@ async function inActions(): Promise<void> {
     sandbox: "bwrap",
     repoDir: process.cwd(),
     repo: required("GH_REPO"),
-    batch: claimedBatch(),
+    batch: tickets("BATCH"),
     scratchDir,
     token: required("CLAUDE_CODE_OAUTH_TOKEN"),
   });
@@ -117,7 +123,10 @@ async function dryRun(clone: string): Promise<void> {
   const token = required("CLAUDE_CODE_OAUTH_TOKEN");
   // Asked in the owner's clone: the scratch clone's remote is a local path.
   const repo = (await exec(clone, "gh", ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"])).trim();
-  const batch = await readBatch(clone, repo);
+  const { batch, candidates } = await readBatch(clone, repo);
+  if (candidates.length > 0) {
+    console.log(`A run would hand back these architecture candidates, unexplored: ${candidates.map((t) => `#${t}`).join(", ")}.`);
+  }
   if (batch.length === 0) {
     console.log("No ticket is Exploring.");
     return;
@@ -140,10 +149,14 @@ async function dryRun(clone: string): Promise<void> {
 
 async function main(): Promise<void> {
   const { values } = parseArgs({
-    options: { batch: { type: "boolean" }, "dry-run": { type: "boolean" }, repo: { type: "string" } },
+    options: {
+      batch: { type: "boolean" }, "hand-backs": { type: "boolean" }, "dry-run": { type: "boolean" }, repo: { type: "string" },
+    },
   });
   if (values.batch) {
     console.log(JSON.stringify(await readBatch(process.cwd(), required("GH_REPO"))));
+  } else if (values["hand-backs"]) {
+    console.log(JSON.stringify(handBacks(tickets("CANDIDATES"))));
   } else if (values["dry-run"]) {
     if (!values.repo) throw new Error("--dry-run needs --repo <local clone>.");
     await dryRun(resolve(values.repo));
