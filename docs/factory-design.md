@@ -150,7 +150,7 @@ target repo (private)                              factory repo (public)
 | `.github/workflows/rotation-reminder.yml`, `scripts/rotation/` | Rotation reminder (monthly cron): opens a "Rotate credentials" issue ([§4](#4-identity-and-secrets)) |
 | `docs/opt-in.md` | What a target repo must, should and may contain |
 | `.github/workflows/ci.yml`, `scripts/check` | The factory repo's own checks: script tests, `tsc --noEmit` and `node:test`, conventions, shellcheck, actionlint |
-| `scripts/run-report` | Local: digests a run's transcript and outcome artifacts, since the Actions log hides the agent's conversation |
+| `scripts/run-report` | Local: digests a run's transcript and outcome artifacts, since the Actions log hides the agent's conversation; `--calls` lists each tool call, marking errors and denials |
 
 ## 4. Identity and secrets
 

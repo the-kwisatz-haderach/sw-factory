@@ -1,12 +1,23 @@
 #!/usr/bin/env bash
-# Usage: run-report <owner/repo> <run-id>
+# Usage: run-report [--calls] <owner/repo> <run-id>
 # Run locally, under the owner's gh login. Downloads a factory run's artifacts
 # and prints, for each, a digest of the agent's transcript (scripts/
-# transcript-digest) and any outcome file. For checking what an agent actually
-# did, which the Actions log hides. Prints the output only to this terminal:
-# target repos are private, so never paste it into the public factory repo.
+# transcript-digest) and any outcome file. --calls adds every tool call after
+# the digest (scripts/transcript-calls): which command ran, which errored,
+# which the permission rules denied. For checking what an agent actually did,
+# which the Actions log hides. Prints the output only to this terminal: target
+# repos are private, so never paste it into the public factory repo.
 set -euo pipefail
-repo="${1:?usage: run-report <owner/repo> <run-id>}" run="${2:?usage: run-report <owner/repo> <run-id>}"
+usage() { echo "usage: run-report [--calls] <owner/repo> <run-id>" >&2; exit 2; }
+calls=false repo="" run=""
+for arg in "$@"; do
+  case "$arg" in
+    --calls) calls=true ;;
+    -*) usage ;;
+    *) if [ -z "$repo" ]; then repo="$arg"; elif [ -z "$run" ]; then run="$arg"; else usage; fi ;;
+  esac
+done
+[ -n "$repo" ] && [ -n "$run" ] || usage
 here="$(cd "$(dirname "$0")" && pwd)"
 dir="$(mktemp -d)"; trap 'rm -rf "$dir"' EXIT
 if ! gh run download "$run" -R "$repo" -D "$dir" > /dev/null 2>&1; then
@@ -21,7 +32,10 @@ for artifact in "$dir"/*/; do
     found=1
     echo "== $name/$(basename "$f")"
     case "$f" in
-      *claude-execution-output.json) "$here/transcript-digest" "$f" ;;
+      *claude-execution-output.json)
+        "$here/transcript-digest" "$f"
+        if [ "$calls" = true ]; then echo "Calls:"; "$here/transcript-calls" "$f"; fi
+        ;;
       *) jq . "$f" ;;
     esac
     echo
