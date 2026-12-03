@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Usage: after-failure <claimed.json> <usage-limited> <run-url>
+# The failure follow-up of the explore task (docs/factory-design.md §8b, §10):
+# decides what happens to the batch a run claimed and then broke on.
+# <claimed.json> is a JSON list of the claimed tickets, each as `gh issue view
+# --json number,state,labels` prints it; <usage-limited> is `true` or `false`.
+# Prints one JSON object, {writes: [{ticket, comment, remove, add}], left}: per
+# ticket still open and `agent:in-progress`, a comment with the run link and
+# a move to `agent:failed` (a broken run) or back to `agent:explore` (a
+# usage-limited one, never Failed); and a line for each claimed ticket that
+# already moved on (its finding posted before the break, or a human moved or
+# closed it), left as it is. The workflow step makes the GitHub calls. Exits 1
+# if the list or a ticket isn't one, so an API error never reads as a ticket
+# that moved on.
+set -euo pipefail
+claimed="${1:?usage: after-failure <claimed.json> <usage-limited> <run-url>}"
+limited="${2:?usage: after-failure <claimed.json> <usage-limited> <run-url>}"
+run_url="${3:?usage: after-failure <claimed.json> <usage-limited> <run-url>}"
+case "$limited" in true | false) ;; *) echo "usage-limited is '$limited', not true or false." >&2; exit 1 ;; esac
+
+jq -ce --argjson limited "$limited" --arg url "$run_url" '
+  if type == "array"
+    and all(.[]; type == "object" and (.number | type) == "number"
+      and (.state | type) == "string" and (.labels | type) == "array")
+  then . else error("not a list of tickets") end
+  | (if $limited then {
+      add: "agent:explore",
+      comment: "Usage limit hit; put back in Exploring for the next explore run.\n\nRun: \($url)"
+    } else {
+      add: "agent:failed",
+      comment: "The explore run broke before it finished (a failed step, a timeout, a cancel, an expired token or a findings file it refused). See the run for what went wrong, then re-add `agent:explore` to retry.\n\nRun: \($url)"
+    } end) as $move
+  | map(. + {names: [.labels[].name]})
+  | {
+      writes: map(select(.state == "OPEN" and (.names | index("agent:in-progress")))
+        | {ticket: .number, comment: $move.comment, remove: "agent:in-progress", add: $move.add}),
+      left: map(
+        if .state != "OPEN" then "Ticket #\(.number) is \(.state); left as it is."
+        elif (.names | index("agent:in-progress")) then empty
+        else "Ticket #\(.number) is not `agent:in-progress` (\(.names | join(","))); left as it is." end)
+    }
+' "$claimed" 2> /dev/null \
+  || { echo "$claimed is not a list of claimed tickets." >&2; exit 1; }

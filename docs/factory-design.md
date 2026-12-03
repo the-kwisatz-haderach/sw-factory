@@ -561,7 +561,9 @@ Decided in [#67](https://github.com/the-kwisatz-haderach/sw-factory/issues/67); 
 
 ### Failure behaviour
 
-- A broken, timed-out or usage-limited run posts nothing and leaves a red run, its batch in `agent:in-progress`; the job summary names a usage limit as such. The retry is re-adding `agent:explore`. The usage-limit check runs before the posting step and fails the job.
+- A run that breaks after the claim (a failed step, a timeout, a cancel, an expired token, a findings file the entrypoint refused) posts nothing more. A separate follow-up job, `report-failure` (`needs: explore`, `if: failure() || cancelled()` and a claimed batch, 5 min timeout), moves each claimed ticket still open and `agent:in-progress` to `agent:failed`, with a comment and the run link saying to re-add `agent:explore` to retry. The claim step records the batch as a job output before its first edit, so a run that broke before claiming lands nowhere.
+- A ticket that already moved on (its finding posted before the break, or a human moved or closed it) is left alone. `scripts/explore/after-failure` decides, from each claimed ticket's state and labels; `scripts/test/explore-after-failure.test.sh` covers it and pins the job's condition.
+- A **usage limit** is not a failure: the batch goes back to Exploring ([§10](#10-brakes)).
 
 ## 9. Bookkeeping jobs
 
@@ -611,7 +613,8 @@ Decided in [#19](https://github.com/the-kwisatz-haderach/sw-factory/issues/19), 
   - no chaining
 - **Review:** `factory/review` `error`, "usage limit".
 - **Architecture scan:** nothing filed, a red run whose summary says "usage limit"; the next scheduled scan is the retry.
-- **Built ([#32](https://github.com/the-kwisatz-haderach/sw-factory/issues/32)):** a `Check for the usage limit` step after each agent step runs `scripts/usage-limited` on the execution file and, on a match, fails the job, so nothing after it pushes, posts a verdict or chains. The implementer's `report-failure` then re-queues instead of failing; the review's `report-failure` job sets the `error` status, "usage limit hit". The shape matched is in [§13](#13-verify-while-building) item 7.
+- **Explore:** nothing posted; each claimed ticket still `agent:in-progress` goes back to `agent:explore`, never `agent:failed`, with a comment, "usage limit hit; put back in Exploring", and the run link.
+- **Built ([#32](https://github.com/the-kwisatz-haderach/sw-factory/issues/32)):** a `Check for the usage limit` step after each agent step runs `scripts/usage-limited` on the execution file and, on a match, fails the job, so nothing after it pushes, posts a verdict or chains. The implementer's `report-failure` then re-queues instead of failing, and so does explore's (to `agent:explore`); the review's `report-failure` job sets the `error` status, "usage limit hit". The shape matched is in [§13](#13-verify-while-building) item 7.
 - Backoff needs no shared state. `GITHUB_TOKEN` label writes start no runs, so the work waits for the next daily backstop. During a weekly-limit stretch, each daily attempt costs ~1–2 min.
 
 **Accepted trade-off:** concurrency is per repo only, so two target repos can draw on the subscription at once ([#7](https://github.com/the-kwisatz-haderach/sw-factory/issues/7)).
