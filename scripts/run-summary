@@ -8,9 +8,10 @@
 # readable, flagging an implementer outcome file that lists others; otherwise
 # from that outcome file's own list, labelled as such. A missing outcome file,
 # or one that isn't a JSON object, still gets the transcript's skills;
-# read-outcome judges the file. With --skills it prints only which version of
-# each skill ran, one per line, as the Langfuse trace records it (scripts/
-# langfuse/payloads), and nothing when no skill ran or they're unknown.
+# the route (src/implementer/route.ts) judges the file. With --skills it
+# prints only which version of each skill ran, one per line, as the Langfuse
+# trace records it (scripts/langfuse/payloads), and nothing when no skill ran
+# or they're unknown.
 set -euo pipefail
 skills_only=false
 if [ "${1:-}" = "--skills" ]; then skills_only=true; shift; fi

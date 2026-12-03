@@ -2,8 +2,10 @@
 // review skill the agent follows and review.yml's steps that read the files.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { exec } from "../exec.ts";
 import { OUT_DIR, RUN_DIR } from "../run-dirs.ts";
 
 const root = resolve(import.meta.dirname, "../..");
@@ -25,4 +27,23 @@ test("review.yml reads the agent's files from the output directory", () => {
   assert.match(workflow, /^ {6}RUN_DIR: \.factory-run$/m);
   assert.match(workflow, /^ {6}OUT_DIR: \.factory-out$/m);
   assert.ok(workflow.includes('cp "$OUT_DIR/outcome.json" "$OUT_DIR/review.json" "$RUNNER_TEMP/verdict/"'));
+});
+
+// scripts/review/read-outcome stays bash: the post job that runs it mints a
+// claude[bot] token, and carries none of the factory's npm dependencies.
+test("the skill's example outcome files are ones read-outcome accepts, with their verdict", async () => {
+  const section = skill.slice(skill.indexOf("### 6. Write the outcome file"));
+  const examples = [...section.matchAll(/```json\n([\s\S]*?)```/g)].map((m) => m[1] ?? "").slice(0, 2);
+  const tmp = mkdtempSync(join(tmpdir(), "review-contract-test-"));
+  try {
+    const verdicts = [];
+    for (const [i, example] of examples.entries()) {
+      const file = join(tmp, `outcome-${i}.json`);
+      writeFileSync(file, example);
+      verdicts.push((await exec(tmp, resolve(root, "scripts/review/read-outcome"), [file, join(tmp, `desc-${i}`)])).trim());
+    }
+    assert.deepEqual(verdicts, ["pass", "fail"]);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });

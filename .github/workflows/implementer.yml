@@ -311,57 +311,21 @@ jobs:
           fi
 
       # Deterministic from here on: the agent never pushes or touches labels.
-      # Sets `route`: what happens next. The agent's `done` or `needs-human`,
-      # or `checks-changed` when the branch changes `## Checks`. A missing or
-      # malformed outcome file, or a `done` that breaks the contract, fails
-      # the run instead.
+      # Sets `route` (src/implementer/route.ts): the agent's `done` or
+      # `needs-human`, or `checks-changed` when the PR changes `## Checks`.
+      # A missing or malformed outcome file, or a `done` that breaks the
+      # contract, fails the run instead, naming every broken rule. The default
+      # branch's CLAUDE.md is fetched only now, after the agent step, so the
+      # agent never holds this copy; the route mode gets no token, since its
+      # git runs in the agent's checkout.
       - name: Check the outcome
         id: outcome
         if: env.TICKET != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ! outcome="$("$FACTORY/scripts/implementer/read-outcome" "$OUT_DIR/outcome.json" "$RUNNER_TEMP/agent-comment.md")"; then
-            echo "::error::The outcome file is missing or malformed."
-            exit 1
-          fi
-          route="$outcome"
-          if [ "$route" = "done" ]; then
-            # The whole PR, not just this run's commits, must leave the
-            # commands it is judged by as the default branch defines them.
-            # Fetched only now, after the agent step, so the agent never
-            # holds this copy. A retry can't fix a change here, so it goes
-            # to a human rather than failing the run.
-            "$FACTORY/scripts/implementer/fetch-default-claude-md" "$RUNNER_TEMP/default-claude.md"
-            # Committed CLAUDE.md only: uncommitted edits are never pushed.
-            git show HEAD:CLAUDE.md > "$RUNNER_TEMP/head-claude.md" 2>/dev/null || rm -f "$RUNNER_TEMP/head-claude.md"
-            if ! "$FACTORY/scripts/implementer/checks-unchanged" "$RUNNER_TEMP/default-claude.md" "$RUNNER_TEMP/head-claude.md" \
-                 > "$RUNNER_TEMP/checks-diff.txt"; then
-              route="checks-changed"
-            fi
-          fi
-          if [ "$route" = "done" ]; then
-            "$FACTORY/scripts/implementer/check-pr-body" "$OUT_DIR/pr-body.md" "$TICKET"
-            if [ "$(git rev-parse --abbrev-ref HEAD)" != "$BRANCH" ]; then
-              echo "::error::The agent left branch $BRANCH."
-              exit 1
-            fi
-            if [ "$(git rev-list --count "$BASE_SHA..HEAD")" -eq 0 ]; then
-              echo "::error::Outcome is 'done' but the agent made no commits."
-              exit 1
-            fi
-            forbidden="$(git diff --name-only "$BASE_SHA" HEAD | grep -E "^(\.github/workflows/|\.github/actions/factory-setup/|$RUN_DIR/|$OUT_DIR/)" || true)"
-            if [ -n "$forbidden" ]; then
-              echo "::error::The agent committed files it must never touch: $forbidden"
-              exit 1
-            fi
-            # Not into submodules: a nested repo's config is the agent's, and
-            # git would run its fsmonitor here, with this step's token.
-            if [ -n "$(git status --porcelain --ignore-submodules=all)" ]; then
-              echo "::warning::Uncommitted changes left by the agent are not pushed."
-            fi
-          fi
-          echo "route=$route" >> "$GITHUB_OUTPUT"
+          "$FACTORY/scripts/implementer/fetch-default-claude-md" "$RUNNER_TEMP/default-claude.md"
+          env -u GH_TOKEN "$FACTORY_NODE" "$FACTORY/node_modules/tsx/dist/cli.mjs" "$FACTORY/src/implementer/main.ts" --route
 
       # Nothing is pushed. The agent's own question is posted as claude[bot],
       # the factory's notes and the label as GITHUB_TOKEN.

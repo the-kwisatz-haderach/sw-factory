@@ -6,10 +6,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { OUT_DIR, RUN_DIR } from "../run-dirs.ts";
+import { readOutcome, ticketClasses } from "./outcome.ts";
+import { ROUTES } from "./route.ts";
 
 const root = resolve(import.meta.dirname, "../..");
 const skill = readFileSync(resolve(root, "skills/implementer/SKILL.md"), "utf8");
 const workflow = readFileSync(resolve(root, ".github/workflows/implementer.yml"), "utf8");
+const entrypoint = readFileSync(resolve(root, "src/implementer/main.ts"), "utf8");
+const shouldChain = readFileSync(resolve(root, "scripts/implementer/should-chain"), "utf8");
 
 test("the skill writes the PR body and the outcome file to the output directory", () => {
   assert.equal(OUT_DIR, ".factory-out");
@@ -22,11 +26,46 @@ test("the skill reads its inputs from the run directory", () => {
   assert.ok(skill.includes("**Read** `.factory-run/ticket.md` (and `.factory-run/pr.md` when continuing a PR)"));
 });
 
-test("implementer.yml reads the agent's files from the output directory and never pushes either directory", () => {
+test("implementer.yml names the directories and opens the PR with the agent's body", () => {
   assert.match(workflow, /^ {6}RUN_DIR: \.factory-run$/m);
   assert.match(workflow, /^ {6}OUT_DIR: \.factory-out$/m);
-  assert.ok(workflow.includes('read-outcome" "$OUT_DIR/outcome.json"'));
-  assert.ok(workflow.includes('check-pr-body" "$OUT_DIR/pr-body.md" "$TICKET"'));
   assert.ok(workflow.includes('{ cat "$OUT_DIR/pr-body.md";'));
-  assert.ok(workflow.includes("|$RUN_DIR/|$OUT_DIR/)"));
+});
+
+test("the skill's example outcome files are ones the route reads", async () => {
+  const examples = [...skill.matchAll(/```json\n([\s\S]*?)```/g)].map((m) => m[1]?.replace(/^ {3}/gm, ""));
+  const classes = await ticketClasses(root);
+  assert.deepEqual(
+    examples.map((text) => readOutcome(text, classes)),
+    [
+      { ok: true, outcome: { outcome: "done", class: "bug-fix" } },
+      {
+        ok: true,
+        outcome: { outcome: "needs-human", comment: "<question with your recommended answer, or give-up reason>" },
+      },
+    ],
+  );
+});
+
+test("implementer.yml decides the route with the entrypoint's route mode, after fetching the default CLAUDE.md", () => {
+  const step = /- name: Check the outcome\n([\s\S]*?)\n\n/.exec(workflow)?.[1] ?? "";
+  assert.match(step, /fetch-default-claude-md" "\$RUNNER_TEMP\/default-claude\.md"\n.*src\/implementer\/main\.ts" --route$/m);
+  assert.ok(entrypoint.includes('"default-claude.md"'));
+});
+
+test("the route mode leaves the hand-back step the files it reads", () => {
+  for (const file of ["agent-comment.md", "checks-diff.txt"]) {
+    assert.ok(entrypoint.includes(`"${file}"`), file);
+    assert.ok(workflow.includes(`"$RUNNER_TEMP/${file}"`), file);
+  }
+});
+
+test("every route the workflow and should-chain act on is one the route module returns, and each is acted on", () => {
+  const routes: readonly string[] = ROUTES;
+  const inWorkflow = new Set([...workflow.matchAll(/steps\.outcome\.outputs\.route == '([^']*)'/g)].map((m) => m[1]));
+  const inChain = new Set(/^ {2}(done[^)]*)\) ;;$/m.exec(shouldChain)?.[1]?.split("|"));
+  for (const route of [...inWorkflow, ...inChain]) assert.ok(route && routes.includes(route), `unknown route ${route}`);
+  // A failed run exits the step, so no route output is ever `failed`.
+  assert.deepEqual([...inWorkflow].sort(), routes.filter((r) => r !== "failed").sort());
+  assert.deepEqual([...inChain].sort(), routes.filter((r) => r !== "failed").sort());
 });
