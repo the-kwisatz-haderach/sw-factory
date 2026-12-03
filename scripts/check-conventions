@@ -6,6 +6,9 @@
 # - a script outside scripts/test/ has a `# Usage:` line in its header comment
 #   and runs under `set -euo pipefail`.
 # - a scripts/test/*.test.sh file sources lib.sh and ends with `finish`.
+# - a script outside scripts/test/ makes no GitHub write (`gh issue create`,
+#   `gh api -X POST`, a GraphQL mutation…): decide in a script, act in the
+#   workflow (CODING_STANDARDS.md). `writes_by_design` lists the exceptions.
 # scripts/test/lib.sh and scripts/test/run are the harness, exempt from the
 # last two. Every skills/<name>/SKILL.md:
 # - declares `name: <name>` in its frontmatter, so `/factory:<name>` finds it.
@@ -22,6 +25,57 @@ root="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 cd "$root"
 violations=0
 name() { echo "$1: $2"; violations=$((violations + 1)); }
+
+# writes_by_design <file>: the scripts allowed to write to GitHub, each with
+# its reason.
+writes_by_design() {
+  case "$1" in
+    # The owner's local opt-in, under their gh login: it makes the writes
+    # opt-in-plan decides.
+    scripts/opt-in) ;;
+    # The owner's local rotation: it sets the new secrets and expiry date.
+    scripts/rotate-credentials) ;;
+    # A thin wrapper: board/plan decides the moves, sweep applies them.
+    scripts/board/sweep) ;;
+    *) return 1 ;;
+  esac
+}
+
+# github_writes <file>: prints the line of each command that writes to GitHub.
+# Comment lines are skipped and continuation lines joined to their command, so
+# a field on a later line counts. A GraphQL call writes if the file holds a
+# mutation, since queries send their fields the same way.
+github_writes() {
+  awk '
+    function report(text, line) {
+      if (text !~ /(^|[^[:alnum:]_-])gh[[:space:]]/) return
+      if (text ~ /gh[[:space:]]+(issue|pr)[[:space:]]+(create|edit|comment|close|reopen|delete|merge|lock|unlock|transfer|pin|unpin|ready|review|develop)([[:space:]]|$)/ \
+        || text ~ /gh[[:space:]]+label[[:space:]]+(create|edit|delete|clone)([[:space:]]|$)/ \
+        || text ~ /gh[[:space:]]+release[[:space:]]+(create|edit|delete|upload|delete-asset)([[:space:]]|$)/ \
+        || text ~ /gh[[:space:]]+(secret|variable)[[:space:]]+(set|delete)([[:space:]]|$)/ \
+        || text ~ /gh[[:space:]]+repo[[:space:]]+(create|edit|delete|rename|archive|unarchive|fork|sync)([[:space:]]|$)/ \
+        || text ~ /gh[[:space:]]+workflow[[:space:]]+(run|enable|disable)([[:space:]]|$)/ \
+        || text ~ /gh[[:space:]]+run[[:space:]]+(rerun|cancel|delete)([[:space:]]|$)/ \
+        || text ~ /gh[[:space:]]+project[[:space:]]+(create|edit|delete|close|copy|link|unlink|mark-template|item-[a-z]+|field-create|field-delete)([[:space:]]|$)/) {
+        print line; return
+      }
+      if (text !~ /gh[[:space:]]+api([[:space:]]|$)/) return
+      if (text ~ /gh[[:space:]]+api[[:space:]]+graphql/) { if (mutation) print line; return }
+      if (text ~ /(-X|--method)[[:space:]=]*(POST|PATCH|PUT|DELETE)/) { print line; return }
+      if (text ~ /[[:space:]](-f|-F|--field|--raw-field|--input)([[:space:]=]|$)/ \
+        && text !~ /(-X|--method)[[:space:]=]*GET/) print line
+    }
+    FNR == NR { if ($0 !~ /^[[:space:]]*#/ && $0 ~ /(^|[^[:alnum:]_])mutation([^[:alnum:]_]|$)/) mutation = 1; next }
+    /^[[:space:]]*#/ && !joining { next }
+    {
+      if (!joining) { start = FNR; text = "" }
+      text = text " " $0
+      if ($0 ~ /\\$/) { joining = 1; next }
+      joining = 0
+      report(text, start)
+    }
+  ' "$1" "$1"
+}
 
 while IFS= read -r f; do
   if head -1 "$f" | grep -q '^#!'; then
@@ -41,6 +95,11 @@ while IFS= read -r f; do
       awk 'NR > 1 && !/^#/ { exit } /^# Usage:/ { found = 1 } END { exit !found }' "$f" \
         || name "$f" "no '# Usage:' line in its header"
       grep -qx 'set -euo pipefail' "$f" || name "$f" "no 'set -euo pipefail'"
+      if ! writes_by_design "$f"; then
+        while IFS= read -r line; do
+          name "$f:$line" "writes to GitHub; decide in a script and act in the workflow, or allowlist it in check-conventions"
+        done < <(github_writes "$f")
+      fi
       ;;
   esac
 done < <(find scripts -type f | sort)
