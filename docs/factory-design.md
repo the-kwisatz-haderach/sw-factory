@@ -19,7 +19,7 @@ flowchart TD
 
     subgraph impl["Implementer run · 45 min"]
         cap{"Under the daily cap<br/>of 4 runs?"}
-        claim["Pick oldest agent:ready ticket<br/>claim: agent:in-progress"]
+        claim["Pick oldest buildable agent:ready ticket<br/>claim: agent:in-progress"]
         work["Claude Code + factory plugin<br/>/factory:implementer<br/>classify, skills, ## Checks, factory:pr"]
         outcome{"Outcome file"}
         cap -- yes --> claim --> work --> outcome
@@ -327,19 +327,19 @@ Decided in [#10](https://github.com/the-kwisatz-haderach/sw-factory/issues/10) a
 - **Chaining:** `workflow_dispatch` from the previous run's final step, with no inputs ([§10](#10-brakes)). A dispatch with only a PR input is review's backstop ([§8](#8-task-automated-review)) and starts no implementer run (`scripts/test/review-dispatch-contract.test.sh`). Nor does one with `task: explore`, which is explore's chaining (`scripts/test/architecture-scan-routing-contract.test.sh`).
 - **Rework:** `workflow_dispatch` from a failed review, with ticket, PR and round inputs ([§8](#8-task-automated-review)).
 
-Each triggered or chained run takes the **oldest `agent:ready` ticket** in the repo, not necessarily the one that triggered it. The labels are the queue, so a pending run cancelled by the concurrency group strands no ticket.
+Each triggered or chained run takes the ticket the **pick** chooses ([step 2](#2-what-does-it-do-and-which-services-does-it-read-and-write)), not necessarily the one that triggered it. The labels are the queue, so a pending run cancelled by the concurrency group strands no ticket.
 
 ### 2. What does it do, and which services does it read and write?
 
 In order:
 
 1. **Daily cap:** if this repo has already had 4 implementer runs today (UTC), exit **before claiming**, with a job-summary note ([§10](#10-brakes)). A run counts once it has claimed a ticket (`scripts/implementer/runs-today`), so a run that finds nothing to do, hands back at pre-flight or stops at the cap costs nothing against it.
-2. **Pick** the ticket. If no ticket has `agent:ready`, exit.
+2. **Pick** the ticket: the oldest `agent:ready` ticket, pull requests ignored, that is either a plain ticket or a **sub-ticket** on its spec's **frontier** (`src/implementer/pick.ts`, from a snapshot of every open issue). A Ready sub-ticket is skipped unless its spec is Building (`agent:spec`, open, in the same repo) and it has no open blocker (`issue_dependencies_summary.blocked_by` is 0: any close of a blocker, not planned included, resolves it). Built as a plain ticket, it would land on the default branch out of order. Plain tickets and frontier sub-tickets are ordered together by age. If nothing is buildable, exit. The chain step and the entrypoint's dry run ask the same module, so they always agree. It runs on bare Node 24, before the factory's packages are installed.
 3. **Pre-flight:** without `CLAUDE.md` `## Checks` on the default branch, set `agent:needs-human` with a comment before any tokens are spent.
 4. **Claim:** swap `agent:ready` → `agent:in-progress` (`GITHUB_TOKEN`).
 5. **Set up:**
    - check out the target repo
-   - set up the sandbox: Node 24 and `scripts/setup-sandbox`, before `factory-setup`, so the target's own toolchain comes first on `PATH`
+   - set up the sandbox: `scripts/setup-sandbox` on the Node 24 the pick set up, before `factory-setup`, so the target's own toolchain comes first on `PATH`
    - run `.github/actions/factory-setup` if it exists. Only what it puts on `PATH` reaches the agent; variables it sets don't (`docs/opt-in.md`)
    - check out the factory plugin at `job.workflow_sha`
 6. **Branch:** use the fixed branch `agent/issue-<n>`. If it has an open PR, **continue it**: new commits, no force-push, reading the ticket thread plus the PR's review comments. Otherwise branch from the default branch; on `done`, a leftover `agent/issue-<n>` with no open PR (its PR closed or merged) is deleted before the push.
@@ -391,7 +391,7 @@ In order:
 **Reads:** the ticket thread, the PR and its review comments, and the target repo (code, `CLAUDE.md`, standards file, `GLOSSARY.md`, `docs/adr/`, its skills).
 **Writes:** ticket labels and comments, the `agent/issue-<n>` branch, the PR, and optionally `GLOSSARY.md` and ADRs.
 **Checks:** the agent runs `## Checks`. The target repo's **own PR CI is the deterministic gate**. There's no `check-command` input, and nothing depends on git hooks.
-**Dry run:** `tsx src/implementer/main.ts --dry-run --repo <local clone> --ticket <n>` builds a ticket on the owner's Mac under `seatbelt()` (macOS 14 or later), in a scratch clone, from the default branch or the ticket's open PR. It reads GitHub under the owner's `gh` login and writes nothing: no claim, push, PR or comment. It prints the route the workflow would take (with every broken rule), the commits and the PR body.
+**Dry run:** `tsx src/implementer/main.ts --dry-run --repo <local clone> [--ticket <n>]` prints what the pick would choose (the workflow's module) and builds that ticket, or ticket `<n>` when given, on the owner's Mac under `seatbelt()` (macOS 14 or later), in a scratch clone, from the default branch or the ticket's open PR. It reads GitHub under the owner's `gh` login and writes nothing: no claim, push, PR or comment. It prints the route the workflow would take (with every broken rule), the commits and the PR body.
 
 ### 3. What does it trigger next?
 
@@ -467,7 +467,7 @@ Decided in [#11](https://github.com/the-kwisatz-haderach/sw-factory/issues/11) a
   - A step swaps the ticket's label to `agent:ready` (`github-actions[bot]`) and fires the implementer through `workflow_dispatch` with ticket, PR and round. Label writes start no runs, but `workflow_dispatch` does.
   - The implementer continues the PR branch and reads the review comments. Its push starts a new review.
 - **Rework cap:** 2 automatic rounds, counted as `factory/review` failures since the **owner** last added `agent:ready`. The workflow's own label writes come from `github-actions[bot]` and don't count as the owner's. On the 3rd fail, the ticket goes to `agent:needs-human` with a comment instead.
-- **Built ([#30](https://github.com/the-kwisatz-haderach/sw-factory/issues/30)):** a `rework` job in `review.yml` runs after `post` sets `failure`. It reads the ticket's issue events and the `factory/review` statuses of every commit on the PR, and `scripts/review/rework-round` counts the failures since the last `agent:ready` added by an allowlisted login that isn't a bot (the cap, `REWORK_CAP`, is 2). The owner is whoever may trigger the implementer; review can't read the implementer's allowlist, so the two workflows' defaults are kept equal by a test, and a stub that overrides one must override both. Within the cap it swaps `agent:in-review` → `agent:ready` and dispatches the stub with `ticket`, `pr` and `round`; past it, it comments with the latest review and the run link and sets `agent:needs-human`. A failed dispatch leaves the ticket `agent:ready` for the daily backstop, with a comment saying so, and fails the run. It acts only on a fail on a PR still open, at its current head, and a ticket still `agent:in-review` (`scripts/review/rework-skip`), one rework per PR at a time: a closed PR's ticket is left to the `handback` job ([§5](#5-ticket-states)) or closed by the merge, a newer push gets its own review, and a ticket a human or a run has moved on is left alone ([#41](https://github.com/the-kwisatz-haderach/sw-factory/issues/41)). A PR closed after that check, before the rework run claims the ticket, is not caught: the run starts afresh from the default branch. The rework run is an ordinary implementer run: it takes the oldest ready ticket and continues that ticket's open PR, and its job summary records the round when that ticket is the one sent back.
+- **Built ([#30](https://github.com/the-kwisatz-haderach/sw-factory/issues/30)):** a `rework` job in `review.yml` runs after `post` sets `failure`. It reads the ticket's issue events and the `factory/review` statuses of every commit on the PR, and `scripts/review/rework-round` counts the failures since the last `agent:ready` added by an allowlisted login that isn't a bot (the cap, `REWORK_CAP`, is 2). The owner is whoever may trigger the implementer; review can't read the implementer's allowlist, so the two workflows' defaults are kept equal by a test, and a stub that overrides one must override both. Within the cap it swaps `agent:in-review` → `agent:ready` and dispatches the stub with `ticket`, `pr` and `round`; past it, it comments with the latest review and the run link and sets `agent:needs-human`. A failed dispatch leaves the ticket `agent:ready` for the daily backstop, with a comment saying so, and fails the run. It acts only on a fail on a PR still open, at its current head, and a ticket still `agent:in-review` (`scripts/review/rework-skip`), one rework per PR at a time: a closed PR's ticket is left to the `handback` job ([§5](#5-ticket-states)) or closed by the merge, a newer push gets its own review, and a ticket a human or a run has moved on is left alone ([#41](https://github.com/the-kwisatz-haderach/sw-factory/issues/41)). A PR closed after that check, before the rework run claims the ticket, is not caught: the run starts afresh from the default branch. The rework run is an ordinary implementer run: it takes the ticket the pick chooses and continues that ticket's open PR, and its job summary records the round when that ticket is the one sent back.
 
 ### 4. Where does a human re-enter?
 

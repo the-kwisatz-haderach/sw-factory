@@ -24,9 +24,11 @@
 //     agent's comment to $RUNNER_TEMP/agent-comment.md and the `## Checks`
 //     diff to $RUNNER_TEMP/checks-diff.txt, for the hand-back step. Exits 1,
 //     with an ::error:: per broken rule and no route, when the run fails.
-//   tsx src/implementer/main.ts --dry-run --repo <local clone> --ticket <n>
+//   tsx src/implementer/main.ts --dry-run --repo <local clone> [--ticket <n>]
 //     On the owner's Mac (seatbelt, macOS 14+), under their gh login and with
-//     CLAUDE_CODE_OAUTH_TOKEN exported. Builds the ticket in a scratch clone of
+//     CLAUDE_CODE_OAUTH_TOKEN exported. Prints what the pick (pick.ts) would
+//     choose, as the workflow asks it, and stops if that is nothing; with
+//     --ticket, builds ticket <n> whatever the pick says. Builds in a scratch clone of
 //     the local clone, from the default branch or the ticket's open PR, and
 //     prints the route, the commits and the PR body. It only reads GitHub:
 //     nothing is pushed, posted or labelled, and the ticket isn't claimed.
@@ -37,6 +39,7 @@ import { parseArgs } from "node:util";
 import { runAgentSession, type SandboxKind } from "../agent-session.ts";
 import { exec } from "../exec.ts";
 import { OUT_DIR } from "../run-dirs.ts";
+import { pick } from "./pick.ts";
 import { prepareImplementerContext } from "./prepare.ts";
 import { routeRun } from "./route.ts";
 import { implementerSession } from "./session.ts";
@@ -136,15 +139,23 @@ async function routeInActions(): Promise<void> {
   await appendFile(required("GITHUB_OUTPUT"), `route=${routed.route}\n`);
 }
 
-async function dryRun(clone: string, ticket: number): Promise<void> {
+async function dryRun(clone: string, chosen: number | undefined): Promise<void> {
   const token = required("CLAUDE_CODE_OAUTH_TOKEN");
   const inClone = async (file: string, args: readonly string[], input?: string) =>
     (await exec(clone, file, args, input)).trim();
   const script = (path: string) => join(FACTORY_DIR, "scripts", path);
 
-  // The same reads and decisions as implementer.yml's "Find an open PR to
-  // continue" and "Pre-flight".
+  // The same reads and decisions as implementer.yml's "Pick the next job",
+  // "Find an open PR to continue" and "Pre-flight".
   const repo = await inClone("gh", ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]);
+  const pages: unknown = JSON.parse(
+    await inClone("gh", ["api", "--paginate", "--slurp", `repos/${repo}/issues?state=open&per_page=100`]),
+  );
+  if (!Array.isArray(pages)) throw new Error("gh api returned no pages of issues.");
+  const picked = pick({ issues: pages.flat() });
+  console.log(`Pick: ${picked.action === "build" ? `build #${picked.ticket}` : "nothing to build"}.`);
+  const ticket = chosen ?? (picked.action === "build" ? picked.ticket : undefined);
+  if (ticket === undefined) return;
   const defaultBranch = await inClone("gh", ["repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"]);
   const branch = branchOf(ticket);
   const prList = await inClone("gh", ["pr", "list", "--repo", repo, "--head", branch, "--state", "open", "--json", "number,isCrossRepository"]);
@@ -231,7 +242,7 @@ async function main(): Promise<void> {
   });
   if (values["dry-run"]) {
     if (!values.repo) throw new Error("--dry-run needs --repo <local clone>.");
-    await dryRun(resolve(values.repo), issueNumber(values.ticket, "ticket"));
+    await dryRun(resolve(values.repo), values.ticket === undefined ? undefined : issueNumber(values.ticket, "ticket"));
   } else if (values.route) {
     await routeInActions();
   } else {

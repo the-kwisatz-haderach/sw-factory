@@ -69,3 +69,20 @@ test("every route the workflow and should-chain act on is one the route module r
   assert.deepEqual([...inWorkflow].sort(), routes.filter((r) => r !== "failed").sort());
   assert.deepEqual([...inChain].sort(), routes.filter((r) => r !== "failed").sort());
 });
+
+test("the pick step and the chain step pick with the same module, from every open issue", () => {
+  const steps = ["Pick the next job", "Chain to the next ready ticket"].map(
+    (name) => new RegExp(`- name: ${name}\\n([\\s\\S]*?)\\n\\n`).exec(workflow)?.[1] ?? "",
+  );
+  for (const step of steps) {
+    assert.ok(step.includes('"repos/$GH_REPO/issues?state=open&per_page=100"'), step);
+    assert.ok(step.includes('| "$FACTORY_NODE" "$FACTORY/src/implementer/pick-main.ts")"'), step);
+  }
+  assert.ok(!workflow.includes("pick-ticket"));
+});
+
+test("Node is set up before the pick, which runs without the factory's packages", () => {
+  const at = (name: string) => workflow.indexOf(`- name: ${name}\n`);
+  assert.ok(at("Set up Node") !== -1 && at("Set up Node") < at("Pick the next job"));
+  assert.ok(at("Pick the next job") < at("Set up the sandbox"));
+});

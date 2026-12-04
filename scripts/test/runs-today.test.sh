@@ -7,14 +7,14 @@ runs_today="$here/../implementer/runs-today"
 # Shaped like the `jobs` of GET /repos/{owner}/{repo}/actions/runs/{id}/jobs,
 # gathered across runs. A job a stub calls is named "<stub job> / <job>".
 claimed='{"name": "implementer / implement", "steps": [
-  {"name": "Pick the oldest ready ticket", "conclusion": "success", "started_at": "2026-11-26T08:00:01Z"},
+  {"name": "Pick the next job", "conclusion": "success", "started_at": "2026-11-26T08:00:01Z"},
   {"name": "Claim the ticket", "conclusion": "success", "started_at": "2026-11-26T08:00:05Z"}]}'
 expect_output "one implementer job that claimed today counts" "1" \
   bash -c "echo '[$claimed]' | '$runs_today' 2026-11-26"
 
 # No ticket to pick, or a pre-flight hand-back: the claim step is skipped.
 unclaimed='{"name": "implementer / implement", "steps": [
-  {"name": "Pick the oldest ready ticket", "conclusion": "success", "started_at": "2026-11-26T09:00:01Z"},
+  {"name": "Pick the next job", "conclusion": "success", "started_at": "2026-11-26T09:00:01Z"},
   {"name": "Claim the ticket", "conclusion": "skipped", "started_at": "2026-11-26T09:00:05Z"}]}'
 expect_output "a run that claimed nothing doesn't count" "1" \
   bash -c "echo '[$claimed, $unclaimed]' | '$runs_today' 2026-11-26"
