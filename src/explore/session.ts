@@ -11,13 +11,14 @@ export interface ExploreSession {
   readonly writablePaths: readonly string[];
 }
 
-// Reading, read-only git, a target repo's own skills and sub-agents, and
-// Write for the findings file. The read-only mount, not this list, is what
-// keeps the agent from changing or committing the checkout; it holds no
-// GitHub token to comment or label with. Anything not listed is denied
-// (`dontAsk`).
+// Reading, read-only git, and Write for the findings file: the architecture
+// scan's list without Skill, Agent and Task, since the explore skill holds
+// the whole procedure and calls no other skill, nor sub-agents that could.
+// The read-only mount, not this list, is what keeps the agent from changing
+// or committing the checkout; it holds no GitHub token to comment or label
+// with. Anything not listed is denied (`dontAsk`).
 const ALLOWED_TOOLS = [
-  "Read", "Glob", "Grep", "Skill", "Agent", "Task", "TodoWrite", "Write",
+  "Read", "Glob", "Grep", "TodoWrite", "Write",
   "Bash(git log:*)", "Bash(git show:*)", "Bash(git diff:*)", "Bash(git ls-files:*)",
   "Bash(git rev-parse:*)", "Bash(ls:*)", "Bash(wc:*)",
 ];

@@ -7,10 +7,24 @@
 // writes are the workflow's, with GITHUB_TOKEN. Nothing here ever closes a
 // ticket.
 
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { EXPLORE_LABEL } from "./prepare.ts";
 
 /** The findings file, in the agent's output directory. */
 export const FINDINGS_FILE = "findings.json";
+
+/**
+ * The findings file's text from the agent's output directory. A missing file
+ * (the agent gave up, or never got to it) fails the run, saying so.
+ */
+export async function readFindings(outDir: string): Promise<string> {
+  try {
+    return await readFile(join(outDir, FINDINGS_FILE), "utf8");
+  } catch {
+    throw new Error("The agent wrote no findings file.");
+  }
+}
 
 export const MERITS = ["yes", "no", "unclear"] as const;
 
@@ -20,6 +34,7 @@ export const MERITS = ["yes", "no", "unclear"] as const;
  * the owner, in the comment: the factory never closes a ticket.
  */
 export const RECOMMENDATIONS = ["ready", "decide", "close-not-planned", "close-duplicate"] as const;
+type Recommendation = (typeof RECOMMENDATIONS)[number];
 
 /** The easy-call conditions, each recorded as {met, reason}, in the comment's order. */
 export const CONDITIONS = {
@@ -87,7 +102,58 @@ interface Finding {
   readonly proposedChange: string;
   readonly acceptanceCheck: string;
   readonly questions: readonly Question[];
-  readonly recommendation: string;
+  readonly recommendation: Recommendation;
+}
+
+/**
+ * Each recommendation's rules, in one place: why a finding may not make it
+ * (none when it may), the comment's headline, and where the ticket goes.
+ * Anything but an easy call goes to Needs human with at least one question,
+ * each with a recommended answer (#67): a close states its reason that way.
+ */
+const RULES: Record<
+  Recommendation,
+  { readonly refusals: (f: Finding) => string[]; readonly headline: (f: Finding) => string; readonly add: PlannedWrite["add"] }
+> = {
+  ready: {
+    refusals: (f) => {
+      const why: string[] = [];
+      if (f.merit !== "yes") why.push(`merit is "${f.merit}"`);
+      if (f.ticketClass === null) why.push("it has no ticket class");
+      const unmet = CONDITION_KEYS.filter((c) => !f.conditions[c].met);
+      if (unmet.length > 0) why.push(`${unmet.join(", ")} ${unmet.length === 1 ? "is" : "are"} not met`);
+      if (f.questions.length > 0) why.push("it has open questions");
+      if (f.duplicateOf !== null) why.push(`it may duplicate #${f.duplicateOf}`);
+      return why.length === 0 ? [] : [`"ready" is refused: ${why.join("; ")}.`];
+    },
+    headline: () => "**Recommendation:** Ready. This is an easy call: every condition below is met.",
+    add: READY_LABEL,
+  },
+  decide: {
+    refusals: (f) => needsQuestion(f),
+    headline: () =>
+      "**Recommendation:** Needs human. This isn't an easy call: answer the questions below, then add `agent:ready`, or re-add `agent:explore` to explore it again with your answers.",
+    add: NEEDS_HUMAN_LABEL,
+  },
+  "close-not-planned": {
+    refusals: (f) => [...(f.merit === "yes" ? [`"close-not-planned" is refused: merit is "yes".`] : []), ...needsQuestion(f)],
+    headline: () =>
+      "**Recommendation:** Close as not planned: the reason is under Proposed change. The factory never closes a ticket: close it yourself if you agree, or say why it has merit and re-add `agent:explore`.",
+    add: NEEDS_HUMAN_LABEL,
+  },
+  "close-duplicate": {
+    refusals: (f) => [
+      ...(f.duplicateOf === null ? [`"close-duplicate" needs duplicateOf: the open ticket it duplicates.`] : []),
+      ...needsQuestion(f),
+    ],
+    headline: (f) =>
+      `**Recommendation:** Close as a duplicate of #${f.duplicateOf}. The factory never closes a ticket: close it yourself if you agree, or say how it differs and re-add \`agent:explore\`.`,
+    add: NEEDS_HUMAN_LABEL,
+  },
+};
+
+function needsQuestion(f: Finding): string[] {
+  return f.questions.length === 0 ? [`"${f.recommendation}" needs at least one question with a recommended answer.`] : [];
 }
 
 export const FINDING_KEYS = [
@@ -118,7 +184,7 @@ export function planWrites(
   }
   for (const f of findings) {
     if (!batch.includes(f.ticket)) problems.push(`#${f.ticket} has a finding but isn't in the batch.`);
-    problems.push(...duplicateProblems(f, open), ...routingProblems(f));
+    problems.push(...duplicateProblems(f, open), ...RULES[f.recommendation].refusals(f).map((p) => `#${f.ticket}: ${p}`));
   }
   if (problems.length > 0) return { ok: false, problems };
 
@@ -130,7 +196,7 @@ export function planWrites(
         ticket,
         comment: render(f),
         remove: CLAIMED_LABEL,
-        add: f.recommendation === "ready" ? READY_LABEL : NEEDS_HUMAN_LABEL,
+        add: RULES[f.recommendation].add,
       };
     }),
   };
@@ -152,34 +218,6 @@ function duplicateProblems(f: Finding, open: readonly number[]): string[] {
   if (f.duplicateOf === null) return [];
   if (f.duplicateOf === f.ticket) return [`#${f.ticket}: duplicateOf names the ticket itself.`];
   return open.includes(f.duplicateOf) ? [] : [`#${f.ticket}: duplicateOf #${f.duplicateOf} isn't an open ticket.`];
-}
-
-/** Whether a well-formed finding's recommendation is one it may make. */
-function routingProblems(f: Finding): string[] {
-  const where = `#${f.ticket}`;
-  switch (f.recommendation) {
-    case "ready": {
-      const why: string[] = [];
-      if (f.merit !== "yes") why.push(`merit is "${f.merit}"`);
-      if (f.ticketClass === null) why.push("it has no ticket class");
-      const unmet = CONDITION_KEYS.filter((c) => !f.conditions[c].met);
-      if (unmet.length > 0) why.push(`${unmet.join(", ")} ${unmet.length === 1 ? "is" : "are"} not met`);
-      if (f.questions.length > 0) why.push("it has open questions");
-      if (f.duplicateOf !== null) why.push(`it may duplicate #${f.duplicateOf}`);
-      return why.length === 0 ? [] : [`${where}: "ready" is refused: ${why.join("; ")}.`];
-    }
-    case "decide":
-      return f.questions.length === 0 ? [`${where}: "decide" needs at least one question with a recommended answer.`] : [];
-    // Its stated reason is the proposed change, which every finding has.
-    case "close-not-planned":
-      return f.merit === "yes" ? [`${where}: "close-not-planned" is refused: merit is "yes".`] : [];
-    case "close-duplicate":
-      return f.duplicateOf === null ? [`${where}: "close-duplicate" needs duplicateOf: the open ticket it duplicates.`] : [];
-    default:
-      return [
-        `${where}: recommendation "${f.recommendation}" is unknown; it must be ${RECOMMENDATIONS.join(", ").replace(/, (?=[^,]*$)/, " or ")}.`,
-      ];
-  }
 }
 
 function parseFindings(text: string, classes: readonly string[], problems: string[]): Finding[] | undefined {
@@ -245,7 +283,9 @@ function parseFinding(f: unknown, where: string, classes: readonly string[]): Fi
   ) {
     bad("questions", "a list of {question, recommendedAnswer}, both non-empty strings");
   }
-  if (typeof f["recommendation"] !== "string") bad("recommendation", "a string");
+  if (!RECOMMENDATIONS.some((r) => r === f["recommendation"])) {
+    bad("recommendation", RECOMMENDATIONS.join(", ").replace(/, (?=[^,]*$)/, " or "));
+  }
 
   return problems.length > 0 ? problems : (f as unknown as Finding);
 }
@@ -259,25 +299,12 @@ function unknownKeys(o: Record<string, unknown>, keys: readonly string[], where:
     .map((k) => `${where}: unknown key "${k}".`);
 }
 
-/** The comment's headline: where the ticket went, and what the owner does next. */
-function headline(f: Finding): string {
-  switch (f.recommendation) {
-    case "ready":
-      return "**Recommendation:** Ready. This is an easy call: every condition below is met.";
-    case "close-not-planned":
-      return "**Recommendation:** Close as not planned: the reason is under Proposed change. The factory never closes a ticket: close it yourself if you agree, or say why it has merit and re-add `agent:explore`.";
-    case "close-duplicate":
-      return `**Recommendation:** Close as a duplicate of #${f.duplicateOf}. The factory never closes a ticket: close it yourself if you agree, or say how it differs and re-add \`agent:explore\`.`;
-    default:
-      return "**Recommendation:** Needs human. This isn't an easy call: answer the questions below, then add `agent:ready`, or re-add `agent:explore` to explore it again with your answers.";
-  }
-}
-
 function render(f: Finding): string {
   return [
     "## Exploration finding",
     "",
-    headline(f),
+    // Where the ticket went, and what the owner does next.
+    RULES[f.recommendation].headline(f),
     "",
     `- **Merit:** ${f.merit}`,
     `- **Ticket class:** ${f.ticketClass === null ? "none" : `\`${f.ticketClass}\``}`,
