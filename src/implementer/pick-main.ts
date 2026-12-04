@@ -7,7 +7,8 @@
 //   gh api --paginate --slurp "repos/$GH_REPO/issues?state=open&per_page=100" | jq 'add // []' \
 //     | node "$FACTORY/src/implementer/pick-main.ts"
 //     Reads every open issue on stdin and prints the pick as one line of
-//     JSON: {"action":"build","ticket":<n>} or {"action":"nothing"}. Exits 1
+//     JSON: {"action":"build","ticket":<n>}, {"action":"decompose","spec":<n>}
+//     or {"action":"nothing"}. Exits 1
 //     on input that isn't a list of issues.
 import { text } from "node:stream/consumers";
 import { pick } from "./pick.ts";

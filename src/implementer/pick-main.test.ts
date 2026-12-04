@@ -26,6 +26,11 @@ test("reads the open issues on stdin and prints the pick as one line of JSON", (
   assert.equal(run("[]"), '{"action":"nothing"}\n');
 });
 
+test("prints a decompose as one line of JSON too", () => {
+  const spec = { ...ready(7, "2026-11-07T10:00:00Z"), labels: [{ name: "agent:spec" }], sub_issues_summary: { total: 0 } };
+  assert.equal(run(JSON.stringify([spec])), '{"action":"decompose","spec":7}\n');
+});
+
 test("fails on input that isn't a list of issues", () => {
   assert.throws(() => run('{"message": "Not Found"}'), /not a list of issues/);
 });

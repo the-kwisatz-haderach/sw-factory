@@ -12,7 +12,11 @@ export interface Snapshot {
   readonly issues: readonly unknown[];
 }
 
-export type Pick = { readonly action: "build"; readonly ticket: number } | { readonly action: "nothing" };
+export type Pick =
+  | { readonly action: "build"; readonly ticket: number }
+  /** A Building spec with no sub-issues: the decompose task slices it (§8c). */
+  | { readonly action: "decompose"; readonly spec: number }
+  | { readonly action: "nothing" };
 
 /** What the pick reads of an open issue. */
 interface OpenIssue {
@@ -23,6 +27,8 @@ interface OpenIssue {
   readonly parentUrl: string | null;
   /** Its blockers still open: any close of a blocker, not planned included, resolves it. */
   readonly openBlockers: number;
+  /** Its sub-issues, open or closed; always known for a Building spec. */
+  readonly subIssues: number | undefined;
   readonly createdAt: string;
   readonly labels: readonly string[];
 }
@@ -32,6 +38,8 @@ export function pick(snapshot: Snapshot): Pick {
     const issue = openIssue(raw);
     return issue === undefined ? [] : [issue];
   });
+  const decompose = toDecompose(tickets);
+  if (decompose !== undefined) return { action: "decompose", spec: decompose };
   const building = new Set(tickets.filter((t) => t.labels.includes(SPEC_LABEL)).map((t) => t.url));
   const ready = tickets
     .filter((t) => t.labels.includes(READY_LABEL))
@@ -41,9 +49,22 @@ export function pick(snapshot: Snapshot): Pick {
     // On the frontier only: a slice is never built before the slices it
     // depends on.
     .filter((t) => t.parentUrl === null || (building.has(t.parentUrl) && t.openBlockers === 0))
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.number - b.number);
+    .sort(oldestFirst);
   const first = ready[0];
   return first === undefined ? { action: "nothing" } : { action: "build", ticket: first.number };
+}
+
+/**
+ * The oldest Building spec with no sub-issues, open or closed: it has
+ * nothing to build until it is sliced. It comes ahead of the Ready queue, so
+ * building starts straight after.
+ */
+function toDecompose(tickets: readonly OpenIssue[]): number | undefined {
+  return tickets.filter((t) => t.labels.includes(SPEC_LABEL) && t.subIssues === 0).sort(oldestFirst)[0]?.number;
+}
+
+function oldestFirst(a: OpenIssue, b: OpenIssue): number {
+  return a.createdAt.localeCompare(b.createdAt) || a.number - b.number;
 }
 
 /**
@@ -67,14 +88,15 @@ function openIssue(raw: unknown): OpenIssue | undefined {
   const dependencies = raw["issue_dependencies_summary"];
   const openBlockers = isRecord(dependencies) ? dependencies["blocked_by"] : undefined;
   if (typeof openBlockers !== "number") throw new Error(`Issue ${number} in the snapshot has no open-blocker count.`);
-  return {
-    number,
-    url,
-    parentUrl,
-    openBlockers,
-    createdAt,
-    labels: labels.map((l: unknown) => (isRecord(l) && typeof l["name"] === "string" ? l["name"] : String(l))),
-  };
+  const names = labels.map((l: unknown) => (isRecord(l) && typeof l["name"] === "string" ? l["name"] : String(l)));
+  const summary = raw["sub_issues_summary"];
+  const subIssues = isRecord(summary) && typeof summary["total"] === "number" ? summary["total"] : undefined;
+  // Read for a Building spec only: a missing count must never read as none,
+  // or a sliced spec would be decomposed again.
+  if (subIssues === undefined && names.includes(SPEC_LABEL)) {
+    throw new Error(`Spec ${number} in the snapshot has no sub-issue count.`);
+  }
+  return { number, url, parentUrl, openBlockers, subIssues, createdAt, labels: names };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
