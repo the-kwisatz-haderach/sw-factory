@@ -49,8 +49,9 @@ explore="$(stub_job explore)"
 expect_output "the stub's explore job calls the explore workflow" \
   "    uses: the-kwisatz-haderach/sw-factory/.github/workflows/explore.yml@main" \
   grep -E '^    uses:' <<< "$explore"
-expect_output "the explore job may read the code and write issues, nothing else" "contents: read
-issues: write" \
+expect_output "the explore job may read the code, write issues and dispatch its chain, nothing else" "contents: read
+issues: write
+actions: write" \
   sh -c "awk '/^    permissions:$/ { p = 1; next } p && /^    [a-z]/ { p = 0 } p' | sed 's/^ *//'" <<< "$explore"
 expect_output "the stub says how to opt out of explore" \
   "# To opt out of explore, delete the \`explore\` job." \
