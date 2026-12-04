@@ -324,6 +324,7 @@ Decided in [#10](https://github.com/the-kwisatz-haderach/sw-factory/issues/10) a
 ### 1. What triggers it?
 
 - An allowlisted actor adds `agent:ready` (`issues: labeled`).
+- An allowlisted actor adds `agent:spec` to a spec, making it **Building** (`issues: labeled`, the same checks as `agent:ready`). It starts no other task (`scripts/test/spec-routing-contract.test.sh`).
 - The **daily backstop** `schedule` at **02:00 UTC**.
 - **Chaining:** `workflow_dispatch` from the previous run's final step, with no inputs ([§10](#10-brakes)). A dispatch with only a PR input is review's backstop ([§8](#8-task-automated-review)) and starts no implementer run (`scripts/test/review-dispatch-contract.test.sh`). Nor does one with `task: explore`, which is explore's chaining (`scripts/test/architecture-scan-routing-contract.test.sh`).
 - **Rework:** `workflow_dispatch` from a failed review, with ticket, PR and round inputs ([§8](#8-task-automated-review)).
@@ -336,15 +337,18 @@ In order:
 
 1. **Daily cap:** if this repo has already had 4 implementer runs today (UTC), exit **before claiming**, with a job-summary note ([§10](#10-brakes)). A run counts once it has claimed a ticket (`scripts/implementer/runs-today`), so a run that finds nothing to do, hands back at pre-flight or stops at the cap costs nothing against it.
 2. **Pick** the ticket: the oldest `agent:ready` ticket, pull requests ignored, that is either a plain ticket or a **sub-ticket** on its spec's **frontier** (`src/implementer/pick.ts`, from a snapshot of every open issue). A Ready sub-ticket is skipped unless its spec is Building (`agent:spec`, open, in the same repo) and it has no open blocker (`issue_dependencies_summary.blocked_by` is 0: any close of a blocker, not planned included, resolves it). Built as a plain ticket, it would land on the default branch out of order. Plain tickets and frontier sub-tickets are ordered together by age. If nothing is buildable, exit. The chain step and the entrypoint's dry run ask the same module, so they always agree. It runs on bare Node 24, before the factory's packages are installed.
+   - **Readying:** every answer also lists a Building spec's open sub-tickets that have no `agent:` label at all, and the step labels them `agent:ready` (`GITHUB_TOKEN`, so no run starts) before it acts on the pick, which already counts them Ready. A sub-ticket in Needs human, Failed or any other `agent:` state is left alone. So adding `agent:spec` readies the spec's sub-tickets, and the same run can build one.
+   - **Base and PR target:** a build names both. A plain ticket's are the default branch. A sub-ticket's are its spec's **integration branch** `agent/spec-<s>` (ADR 0002); the step sets `SPEC`, `BASE_BRANCH` and `PR_BASE`.
 3. **Pre-flight:** without `CLAUDE.md` `## Checks` on the default branch, set `agent:needs-human` with a comment before any tokens are spent.
 4. **Claim:** swap `agent:ready` → `agent:in-progress` (`GITHUB_TOKEN`).
 5. **Set up:**
-   - check out the target repo
+   - for a sub-ticket, make sure the integration branch exists: the first run that needs it cuts it from the default branch's tip, later runs reuse it as it is (`scripts/implementer/integration-branch`, `GITHUB_TOKEN`). It isn't synced with the default branch while the spec is building
+   - check out the target repo: the open PR's branch, else the base
    - set up the sandbox: `scripts/setup-sandbox` on the Node 24 the pick set up, before `factory-setup`, so the target's own toolchain comes first on `PATH`
    - run `.github/actions/factory-setup` if it exists. Only what it puts on `PATH` reaches the agent; variables it sets don't (`docs/opt-in.md`)
    - check out the factory plugin at `job.workflow_sha`
-6. **Branch:** use the fixed branch `agent/issue-<n>`. If it has an open PR, **continue it**: new commits, no force-push, reading the ticket thread plus the PR's review comments. Otherwise branch from the default branch; on `done`, a leftover `agent/issue-<n>` with no open PR (its PR closed or merged) is deleted before the push.
-7. **Agent session** (`src/implementer/main.ts`, prompt `/factory:implementer` plus context). The entrypoint makes the branch, writes `.factory-run/` (`ticket.md`, and `pr.md` when continuing a PR) and the `claude[bot]` commit identity, then runs `claude --print` in `bwrap()` ([§4](#4-identity-and-secrets) What the agent can reach), on Opus, with one iteration and the `head` branch strategy, and aborts the session 39 min after the entrypoint started. Tools not in `src/implementer/session.ts`'s list are denied (`dontAsk`). The agent writes `pr-body.md` and the outcome file to `.factory-out/`, since `.factory-run/` is read-only. The task skill:
+6. **Branch:** use the fixed branch `agent/issue-<n>`. If it has an open PR, **continue it**: new commits, no force-push, reading the ticket thread plus the PR's review comments. Otherwise branch from the base (the default branch, or a sub-ticket's integration branch); on `done`, a leftover `agent/issue-<n>` with no open PR (its PR closed or merged) is deleted before the push.
+7. **Agent session** (`src/implementer/main.ts`, prompt `/factory:implementer` plus context). The entrypoint makes the branch, writes `.factory-run/` (`ticket.md`; `pr.md` when continuing a PR; for a sub-ticket, `spec.md`, the spec's thread, and `blockers.md`, the bodies of its closed blockers' PRs merged into the integration branch) and the `claude[bot]` commit identity, then runs `claude --print` in `bwrap()` ([§4](#4-identity-and-secrets) What the agent can reach), on Opus, with one iteration and the `head` branch strategy, and aborts the session 39 min after the entrypoint started. Tools not in `src/implementer/session.ts`'s list are denied (`dontAsk`). The agent writes `pr-body.md` and the outcome file to `.factory-out/`, since `.factory-run/` is read-only. The task skill:
    - classifies the ticket and records the class in the job summary:
      - bug fix → `diagnosing-bugs` → `tdd`
      - behaviour change → `tdd`
@@ -358,8 +362,8 @@ In order:
 8. **Deterministic steps act on the outcome.** The agent never touches labels. The entrypoint's route mode (`src/implementer/route.ts`, in the "Check the outcome" step after the agent step, without a token) checks the outcome file against the task contract and decides the run's **route**: `done`, `needs-human`, `checks-changed`, or a failed run that names every rule it broke. The dry run calls the same module.
    - **`done`:**
      - Check that `pr-body.md` contains `Closes #<n>` and the headings **Summary**, **Evidence** and **Merge Danger**, that the agent is still on the ticket's branch, made at least one commit, and committed nothing under `.github/workflows/`, `.github/actions/factory-setup/`, `.factory-run/` or `.factory-out/`. If anything fails, the run counts as failed. Uncommitted changes are a warning: they are never pushed.
-     - Check that the PR leaves `CLAUDE.md`'s `## Checks` section as the default branch has it, across the whole PR, not just this run's commits. If it differs, set `agent:needs-human` with the section diff and the run link, and push nothing: a retry can't pass until the change lands on the default branch or leaves the PR, whoever made it.
-     - Push, then open or update the PR as `claude[bot]`, ready for review (not draft), titled with the ticket title, with the run link appended.
+     - Check that the PR leaves `CLAUDE.md`'s `## Checks` section as the default branch has it, across the whole PR, not just this run's commits. If it differs, set `agent:needs-human` with the section diff and the run link, and push nothing: a retry can't pass until the change lands on the default branch or leaves the PR, whoever made it. A sub-ticket is compared with the default branch too, not its integration branch. Since that branch isn't synced while building, an owner who changes `## Checks` on the default branch mid-spec sends every later sub-ticket back as `checks-changed`.
+     - Push, then open or update the PR as `claude[bot]` into the PR target (the default branch, or a sub-ticket's integration branch), ready for review (not draft), titled with the ticket title, with the run link appended. A sub-PR's `Closes #<n>` doesn't close its sub-ticket, since GitHub closes only on merges into the default branch.
      - Set `agent:in-review`.
    - **`needs-human`:** post the agent's comment with the run link, and set `agent:needs-human`. No PR.
    - **No outcome file**, an unreadable one, an unknown outcome, a `done` without a ticket class, or a `needs-human` without a comment: the run counts as failed.
@@ -373,7 +377,7 @@ In order:
 - the ticket isn't actionable: can't reproduce, no acceptance criteria, or fits no class
 - the work is bigger than one PR (suggest a split)
 - it needs secrets, accounts or network the runner lacks
-- checks are already red on the default branch
+- checks are already red on its base
 - its own change won't go green (say what it tried)
 - passing would need weaker checks: skipping tests, loosening lint, editing CI
 - the change touches `.github/workflows/`
@@ -389,10 +393,10 @@ In order:
 - **Merge Danger:** one-way or two-way door, and the blast radius. It must declare any security-sensitive code, new dependency, breaking change, migration or new/superseded ADR.
 - Unrelated issues the agent noticed go in the job summary, not the PR, and are not fixed.
 
-**Reads:** the ticket thread, the PR and its review comments, and the target repo (code, `CLAUDE.md`, standards file, `GLOSSARY.md`, `docs/adr/`, its skills).
-**Writes:** ticket labels and comments, the `agent/issue-<n>` branch, the PR, and optionally `GLOSSARY.md` and ADRs.
+**Reads:** the ticket thread, the PR and its review comments, for a sub-ticket its spec's thread and its blockers' merged PRs, and the target repo (code, `CLAUDE.md`, standards file, `GLOSSARY.md`, `docs/adr/`, its skills).
+**Writes:** ticket labels and comments (and `agent:ready` on a Building spec's unlabelled sub-tickets), the `agent/issue-<n>` branch, a spec's `agent/spec-<s>` branch when missing, the PR, and optionally `GLOSSARY.md` and ADRs.
 **Checks:** the agent runs `## Checks`. The target repo's **own PR CI is the deterministic gate**. There's no `check-command` input, and nothing depends on git hooks.
-**Dry run:** `tsx src/implementer/main.ts --dry-run --repo <local clone> [--ticket <n>]` prints what the pick would choose (the workflow's module) and builds that ticket, or ticket `<n>` when given, on the owner's Mac under `seatbelt()` (macOS 14 or later), in a scratch clone, from the default branch or the ticket's open PR. It reads GitHub under the owner's `gh` login and writes nothing: no claim, push, PR or comment. It prints the route the workflow would take (with every broken rule), the commits and the PR body.
+**Dry run:** `tsx src/implementer/main.ts --dry-run --repo <local clone> [--ticket <n>]` prints what the pick would choose (the workflow's module), with its base and PR target and the sub-tickets it would ready, and builds that ticket, or ticket `<n>` when given (as a plain ticket, unless it is the pick), on the owner's Mac under `seatbelt()` (macOS 14 or later), in a scratch clone, from the base or the ticket's open PR. A missing integration branch is read as the default branch's tip, which the run would cut it from. It reads GitHub under the owner's `gh` login and writes nothing: no claim, push, PR or comment. It prints the route the workflow would take (with every broken rule), the commits and the PR body.
 
 ### 3. What does it trigger next?
 
@@ -414,7 +418,7 @@ In order:
 
 - A separate follow-up job (`needs: implement`, `if: failure() || cancelled()`, 5 min timeout) sets `agent:failed` and comments the run link. It must be a separate job, because a timed-out or cancelled job skips `failure()` steps.
 - An **expired or revoked token** (`authentication_failed`) gets the distinct comment "rotate the Claude token".
-- **No partial work is pushed.** A retry starts from the existing PR branch if there is one, otherwise from the default branch, replacing any leftover branch only once it has work to push.
+- **No partial work is pushed.** A retry starts from the existing PR branch if there is one, otherwise from its base, replacing any leftover branch only once it has work to push.
 - A **usage limit** is not a failure: the ticket is re-queued ([§10](#10-brakes)).
 
 ## 8. Task: automated review

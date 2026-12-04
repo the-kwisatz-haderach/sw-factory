@@ -7,6 +7,7 @@ import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { exec } from "../exec.ts";
 import { OUT_DIR, RUN_DIR } from "../run-dirs.ts";
+import { integrationBranch } from "./pick.ts";
 
 export interface PrepareOptions {
   /** The factory plugin checkout, for its scripts. */
@@ -20,6 +21,11 @@ export interface PrepareOptions {
   readonly branch: string;
   /** The open PR the run continues, whose branch is already checked out. */
   readonly pr: number | undefined;
+  /**
+   * The Building spec a sub-ticket belongs to, whose integration branch is
+   * checked out for a new branch; undefined for a plain ticket.
+   */
+  readonly spec: number | undefined;
 }
 
 export interface ImplementerContext {
@@ -72,5 +78,62 @@ export async function prepareImplementerContext(o: PrepareOptions): Promise<Impl
     await writeFile(join(runDir, "pr.md"), await run(script("implementer/pr-context"), [], JSON.stringify(pr)));
   }
 
+  // A sub-ticket is one slice of its spec: the agent reads the whole spec,
+  // and what the slices it builds on did, from their merged PRs' bodies.
+  if (o.spec !== undefined) {
+    const spec = await run("gh", ["issue", "view", String(o.spec), "--repo", o.repo, "--json", "number,title,body,comments"]);
+    await writeFile(join(runDir, "spec.md"), await run(script("ticket-thread"), [], spec));
+    const target = integrationBranch(o.spec);
+    const blockers = (await api(`issues/${o.ticket}/dependencies/blocked_by`)).map(blockerOf);
+    const merged = await Promise.all(
+      blockers.map(async (b) =>
+        (JSON.parse(
+          await run("gh", [
+            "pr", "list", "--repo", o.repo, "--head", `agent/issue-${b.number}`, "--base", target,
+            "--state", "merged", "--json", "number,title,body,url",
+          ]),
+        ) as MergedPr[])[0],
+      ),
+    );
+    await writeFile(join(runDir, "blockers.md"), blockersMarkdown(o.ticket, target, blockers, merged));
+  }
+
   return { baseSha };
+}
+
+interface Blocker {
+  readonly number: number;
+  readonly title: string;
+  readonly notPlanned: boolean;
+}
+
+interface MergedPr {
+  readonly number: number;
+  readonly title: string;
+  readonly body: string;
+  readonly url: string;
+}
+
+function blockerOf(raw: unknown): Blocker {
+  const { number, title, state_reason: reason } = raw as Record<string, unknown>;
+  if (typeof number !== "number" || typeof title !== "string") throw new Error("A blocker has no number or title.");
+  return { number, title, notPlanned: reason === "not_planned" };
+}
+
+/** Each blocker with its merged PR's body, or why it has none. */
+function blockersMarkdown(
+  ticket: number,
+  target: string,
+  blockers: readonly Blocker[],
+  merged: readonly (MergedPr | undefined)[],
+): string {
+  const sections = blockers.map((b, i) => {
+    const pr = merged[i];
+    if (pr === undefined) {
+      return `\n---\n\n## #${b.number}: ${b.title}, closed${b.notPlanned ? " as not planned" : ""}, with no merged PR\n`;
+    }
+    return `\n---\n\n## #${b.number}: ${b.title}, merged by PR #${pr.number}: ${pr.title}\n\n${pr.url}\n\n${pr.body}\n`;
+  });
+  const none = blockers.length === 0 ? "\nNone: this sub-ticket builds on no other.\n" : "";
+  return `# The blockers of #${ticket}, merged into \`${target}\`\n${none}${sections.join("")}`;
 }

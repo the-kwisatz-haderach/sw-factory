@@ -23,7 +23,11 @@ test("the skill writes the PR body and the outcome file to the output directory"
 
 test("the skill reads its inputs from the run directory", () => {
   assert.equal(RUN_DIR, ".factory-run");
-  assert.ok(skill.includes("**Read** `.factory-run/ticket.md` (and `.factory-run/pr.md` when continuing a PR)"));
+  assert.ok(
+    skill.includes(
+      "**Read** `.factory-run/ticket.md` (and `.factory-run/pr.md` when continuing a PR, `.factory-run/spec.md` and `.factory-run/blockers.md` for a spec's sub-ticket)",
+    ),
+  );
 });
 
 test("implementer.yml names the directories and opens the PR with the agent's body", () => {
@@ -79,6 +83,24 @@ test("the pick step and the chain step pick with the same module, from every ope
     assert.ok(step.includes('| "$FACTORY_NODE" "$FACTORY/src/implementer/pick-main.ts")"'), step);
   }
   assert.ok(!workflow.includes("pick-ticket"));
+});
+
+test("the pick step readies what the pick says, then builds from its base into its PR target", () => {
+  const step = (name: string) => new RegExp(`- name: ${name}\\n([\\s\\S]*?)\\n\\n`).exec(workflow)?.[1] ?? "";
+  const pickStep = step("Pick the next job");
+  assert.ok(pickStep.includes("gh issue edit \"$t\" --add-label agent:ready"), pickStep);
+  for (const [env, field] of [["SPEC", "spec // empty"], ["BASE_BRANCH", "base"], ["PR_BASE", "prTarget"]]) {
+    assert.ok(pickStep.includes(`echo "${env}=$(jq -r '.${field}' <<< "$decision")"`), env);
+  }
+  assert.ok(pickStep.includes('} >> "$GITHUB_ENV"'));
+  assert.ok(step("Make the integration branch").includes('"$FACTORY/scripts/implementer/integration-branch" "$BASE_BRANCH" "$DEFAULT_BRANCH"'));
+  assert.ok(workflow.includes("ref: ${{ env.PR_NUMBER != '' && env.BRANCH || env.BASE_BRANCH }}"));
+  assert.ok(workflow.includes('--base "$PR_BASE" --head "$BRANCH"'));
+  // The entrypoint's prepare and prompt learn the spec from the pick.
+  assert.ok(entrypoint.includes('process.env["SPEC"]'));
+  const at = (name: string) => workflow.indexOf(`- name: ${name}\n`);
+  assert.ok(at("Claim the ticket") < at("Make the integration branch"));
+  assert.ok(at("Make the integration branch") < at("Check out the target repo"));
 });
 
 test("Node is set up before the pick, which runs without the factory's packages", () => {

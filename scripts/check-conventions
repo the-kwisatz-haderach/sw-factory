@@ -41,6 +41,9 @@ writes_by_design() {
     # comments and label moves, apply makes them, the same way for all three
     # of explore's write steps.
     scripts/explore/apply) ;;
+    # The implementer's integration branch: its one write is the branch,
+    # made only when a read finds none.
+    scripts/implementer/integration-branch) ;;
     *) return 1 ;;
   esac
 }
