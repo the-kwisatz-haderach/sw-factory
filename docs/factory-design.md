@@ -203,6 +203,7 @@ Decided in [#9](https://github.com/the-kwisatz-haderach/sw-factory/issues/9) and
 | --- | --- | --- |
 | Triage | _(no `agent:` label)_ | anyone filing a ticket |
 | Exploring | `agent:explore` | an allowlisted actor, which is **the only human trigger for explore**: the factory judges whether the ticket has merit and is an easy call ([§8b](#8b-task-explore)) |
+| Building | `agent:spec` | an allowlisted actor, on a **spec**: the factory builds the whole spec, its sub-tickets on the spec's integration branch, into one PR ([#77](https://github.com/the-kwisatz-haderach/sw-factory/issues/77)). Opt-in creates the label and the sweep shows it; nothing triggers on it yet |
 | Ready | `agent:ready` | an allowlisted actor, which is **the only human trigger for the implementer**; or the workflow (`github-actions[bot]`) on a review fail or usage-limit re-queue, or on an explore finding that is an easy call |
 | In progress | `agent:in-progress` | the run's claim: it swaps out `agent:ready` (the implementer) or `agent:explore` (explore's batch) with `GITHUB_TOKEN` |
 | In review | `agent:in-review` | the workflow, when it opens or updates the PR |
@@ -220,7 +221,7 @@ Decided in [#9](https://github.com/the-kwisatz-haderach/sw-factory/issues/9) and
 - **A usage-limited run is not Failed.** It goes back to Ready ([§10](#10-brakes)).
 - **Ticket ↔ PR:** the PR body says `Closes #<n>`. When a PR closes **unmerged**, its ticket moves from `agent:in-review` to `agent:needs-human`, with a comment. **Built ([#33](https://github.com/the-kwisatz-haderach/sw-factory/issues/33)):** the stub forwards `pull_request: closed`, and review's `handback` job (`scripts/review/handback-ticket`, `handback-skip`) moves the ticket of an unmerged agent PR with `GITHUB_TOKEN`, so no run starts. It ignores merged PRs and non-agent PRs, and leaves alone a ticket that is closed or no longer `agent:in-review` ([§13](#13-verify-while-building) item 13). A broken review run leaves the ticket in `agent:in-review`, since the `error` status shows on the PR.
 - **Board:**
-  - The built-in Status field has 8 options mirroring the table, in its order (Exploring between Triage and Ready), set by the sweep from labels only. The Exploring option is added to the board by hand, once: until it exists, the sweep fails on each `agent:explore` ticket (`The Status field has no option 'Exploring'`).
+  - The built-in Status field has 9 options mirroring the table, in its order (Exploring and then Building between Triage and Ready), set by the sweep from labels only. The Exploring and Building options are each added to the board by hand, once: until one exists, the sweep fails on each ticket that maps to it (`The Status field has no option 'Building'. Add it to the board by hand, once`), and the run fails after the other writes.
   - The board holds tickets only (each PR shows on its ticket) and covers every open issue in every opted-in repo, grouped by repository.
 - **Triage-skill mapping** (in a target repo's `docs/agents/triage-labels.md`, if it has one):
   - `needs-triage` → no label
@@ -578,7 +579,7 @@ These aren't tasks: no agent runs in them. They live in the **factory repo**, wh
 
 | Job | Trigger | Does | Token |
 | --- | --- | --- | --- |
-| Board sweep | hourly at :17 (`17 * * * *`), plus `workflow_dispatch`; the board lags the labels by up to an hour | Finds target repos by topic, adds every open issue to the board (`addProjectV2ItemById`, idempotent), sets Status from its `agent:` label (Triage when there's none; `agent:explore` is Exploring, the 8th option, [§5](#5-ticket-states)), and moves closed tickets to Done. It writes only what differs, so an unchanged backlog costs no writes. 5-minute timeout. | classic PAT |
+| Board sweep | hourly at :17 (`17 * * * *`), plus `workflow_dispatch`; the board lags the labels by up to an hour | Finds target repos by topic, adds every open issue to the board (`addProjectV2ItemById`, idempotent), sets Status from its `agent:` label (Triage when there's none; `agent:explore` is Exploring and `agent:spec` is Building, the two options added by hand once, [§5](#5-ticket-states)), and moves closed tickets to Done. It writes only what differs, so an unchanged backlog costs no writes. 5-minute timeout. | classic PAT |
 | Rotation reminder | monthly (`41 7 1 * *`), plus `workflow_dispatch` | Opens a "Rotate credentials" issue at least 30 days before the shared expiry date ([§4](#4-identity-and-secrets)), unless one is open. 5-minute timeout. | `GITHUB_TOKEN` |
 
 - **Why hourly:** the board is a view the owner checks a few times a day, not a trigger, so an hour's lag costs nothing. The sweep reads the whole backlog each time, and the classic PAT shares the owner's GraphQL rate limit, so it shouldn't run more often than it's needed. Scheduled runs in a public repo are disabled after 60 days without activity in it; re-enable the workflow if the board goes stale.
@@ -694,7 +695,7 @@ The topic is the registry. The sweep and rotation script find target repos with 
 1. **Refuses** unless `CLAUDE.md` with `## Checks` is on the default branch.
 2. **Refuses** a public repo unless `--allow-public` is passed. Checks that Actions is enabled.
 3. Opens a PR, "Opt in to the factory", adding the stub, plus the triage mapping if `docs/agents/triage-labels.md` exists.
-4. Creates the six `agent:` labels (`agent:explore` among them) with `gh label create --force`, using colours and descriptions fixed by the factory.
+4. Creates the seven `agent:` labels (`agent:explore` and `agent:spec` among them) with `gh label create --force`, using colours and descriptions fixed by the factory.
 5. Sets `CLAUDE_CODE_OAUTH_TOKEN` and the optional Langfuse keys from the owner's shell environment. They're never written to disk. **Fails** if `ANTHROPIC_API_KEY` exists as a secret or variable, and tells the owner to delete it; the script never deletes it itself.
 6. Checks that the official Claude GitHub App is installed on the repo. If it isn't, prints the install URL and stops. This is the **only manual step**. The installations API refuses a `gh` login ([§13](#13-verify-while-building) item 11), so the script tries it and, when it refuses, asks the owner. `--check` can't ask, so it reports the App as unconfirmed without failing.
 7. Adds the topic once the stub is on the default branch.

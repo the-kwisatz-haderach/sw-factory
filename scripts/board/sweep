@@ -75,7 +75,7 @@ option_for() { jq -r --arg name "$1" '.field.options[] | select(.name == $name) 
 
 set_status() { # <item-id> <status-name>
   local option; option="$(option_for "$2")"
-  [ -n "$option" ] || { echo "::error::The Status field has no option '$2'." >&2; return 1; }
+  [ -n "$option" ] || { echo "::error::The Status field has no option '$2'. Add it to the board by hand, once (docs/factory-design.md §5)." >&2; return 1; }
   gh api graphql -f project="$project_id" -f item="$1" -f field="$field_id" -f option="$option" -f query='
     mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) {
       updateProjectV2ItemFieldValue(input: {projectId: $project, itemId: $item, fieldId: $field,
