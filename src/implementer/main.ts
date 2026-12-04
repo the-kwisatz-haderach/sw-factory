@@ -9,7 +9,8 @@
 // Usage:
 //   node "$FACTORY/node_modules/tsx/dist/cli.mjs" "$FACTORY/src/implementer/main.ts"
 //     In implementer.yml's implement job, from the target repo's checkout.
-//     Reads TICKET, BRANCH, PR_NUMBER (empty for a new branch), GH_REPO,
+//     Reads TICKET, BRANCH, PR_NUMBER (empty for a new branch), SPEC (empty
+//     for a plain ticket; the checkout is then on its integration branch), GH_REPO,
 //     RUNNER_TEMP, GITHUB_ENV and CLAUDE_CODE_OAUTH_TOKEN; GH_TOKEN for gh's
 //     reads. Sets BASE_SHA for later steps before the session starts, leaves
 //     the agent's commits on the branch and its outcome file and PR body in
@@ -28,8 +29,10 @@
 //     On the owner's Mac (seatbelt, macOS 14+), under their gh login and with
 //     CLAUDE_CODE_OAUTH_TOKEN exported. Prints what the pick (pick.ts) would
 //     choose, as the workflow asks it, and stops if that is nothing; with
-//     --ticket, builds ticket <n> whatever the pick says. Builds in a scratch clone of
-//     the local clone, from the default branch or the ticket's open PR, and
+//     --ticket, builds ticket <n> whatever the pick says (as a plain ticket,
+//     unless it is the pick). Prints the base and PR target. Builds in a scratch clone of
+//     the local clone, from the base (the default branch or the spec's
+//     integration branch) or the ticket's open PR, and
 //     prints the route, the commits and the PR body. It only reads GitHub:
 //     nothing is pushed, posted or labelled, and the ticket isn't claimed.
 import { appendFile, mkdtemp, readFile, writeFile } from "node:fs/promises";
@@ -59,6 +62,8 @@ interface ImplementerRun {
   readonly repo: string;
   readonly ticket: number;
   readonly pr: number | undefined;
+  /** The Building spec a sub-ticket belongs to; undefined for a plain ticket. */
+  readonly spec: number | undefined;
   /** Where the transcript and Sandcastle's log go. */
   readonly scratchDir: string;
   readonly token: string;
@@ -74,12 +79,13 @@ async function runImplementer(r: ImplementerRun): Promise<void> {
     ticket: r.ticket,
     branch: branchOf(r.ticket),
     pr: r.pr,
+    spec: r.spec,
   });
   await r.onBase(baseSha);
   await runAgentSession({
     sandbox: r.sandbox,
     repoDir: r.repoDir,
-    ...implementerSession({ ticket: r.ticket, pr: r.pr }, { repoDir: r.repoDir, factoryDir: FACTORY_DIR }),
+    ...implementerSession({ ticket: r.ticket, pr: r.pr, spec: r.spec }, { repoDir: r.repoDir, factoryDir: FACTORY_DIR }),
     token: r.token,
     abortAfterMs: Math.max(startedAt + BUDGET_MS - Date.now(), 1),
     transcriptPath: join(r.scratchDir, TRANSCRIPT_FILE),
@@ -105,12 +111,14 @@ async function inActions(): Promise<void> {
   // The workflow names the branch too; they must agree.
   if (required("BRANCH") !== branchOf(ticket)) throw new Error(`BRANCH is not ${branchOf(ticket)}.`);
   const pr = process.env["PR_NUMBER"];
+  const spec = process.env["SPEC"];
   await runImplementer({
     sandbox: "bwrap",
     repoDir: process.cwd(),
     repo: required("GH_REPO"),
     ticket,
     pr: pr ? issueNumber(pr, "PR") : undefined,
+    spec: spec ? issueNumber(spec, "spec") : undefined,
     scratchDir: required("RUNNER_TEMP"),
     token: required("CLAUDE_CODE_OAUTH_TOKEN"),
     onBase: async (baseSha) => appendFile(required("GITHUB_ENV"), `BASE_SHA=${baseSha}\n`),
@@ -152,11 +160,25 @@ async function dryRun(clone: string, chosen: number | undefined): Promise<void> 
     await inClone("gh", ["api", "--paginate", "--slurp", `repos/${repo}/issues?state=open&per_page=100`]),
   );
   if (!Array.isArray(pages)) throw new Error("gh api returned no pages of issues.");
-  const picked = pick({ issues: pages.flat() });
-  console.log(`Pick: ${picked.action === "build" ? `build #${picked.ticket}` : "nothing to build"}.`);
+  const defaultBranch = await inClone("gh", ["repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"]);
+  const picked = pick({ issues: pages.flat(), defaultBranch });
+  if (picked.ready.length > 0) {
+    console.log(`Would ready: ${picked.ready.map((t) => `#${t}`).join(", ")} (not labelled: a dry run only reads).`);
+  }
+  const job =
+    picked.action === "build"
+      ? `build #${picked.ticket} from ${picked.base}, PR into ${picked.prTarget}`
+      : picked.action === "decompose"
+        ? `decompose spec #${picked.spec} (dry-run it with src/decompose/main.ts --dry-run --repo <clone>)`
+        : "nothing to build";
+  console.log(`Pick: ${job}.`);
   const ticket = chosen ?? (picked.action === "build" ? picked.ticket : undefined);
   if (ticket === undefined) return;
-  const defaultBranch = await inClone("gh", ["repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"]);
+  // A --ticket other than the pick's is built as a plain ticket.
+  const build = picked.action === "build" && picked.ticket === ticket ? picked : undefined;
+  const spec = build?.spec ?? undefined;
+  const baseBranch = build?.base ?? defaultBranch;
+  const prTarget = build?.prTarget ?? defaultBranch;
   const branch = branchOf(ticket);
   const prList = await inClone("gh", ["pr", "list", "--repo", repo, "--head", branch, "--state", "open", "--json", "number,isCrossRepository"]);
   const prLine = await inClone(script("implementer/pr-to-continue"), [], prList);
@@ -167,7 +189,15 @@ async function dryRun(clone: string, chosen: number | undefined): Promise<void> 
     return inClone("git", ["rev-parse", "FETCH_HEAD"]);
   };
   const defaultTip = await fetched(defaultBranch);
-  const start = pr === undefined ? defaultTip : await fetched(branch);
+  // The workflow cuts a missing integration branch from the default tip.
+  const baseTip =
+    baseBranch === defaultBranch
+      ? defaultTip
+      : await fetched(baseBranch).catch(() => {
+          console.log(`${baseBranch} doesn't exist yet: the run would create it from ${defaultBranch} at ${defaultTip}.`);
+          return defaultTip;
+        });
+  const start = pr === undefined ? baseTip : await fetched(branch);
 
   const scratchDir = await mkdtemp(join(tmpdir(), `factory-implementer-${ticket}-`));
   const defaultClaudeMd = join(scratchDir, "default-claude.md");
@@ -183,7 +213,10 @@ async function dryRun(clone: string, chosen: number | undefined): Promise<void> 
   const inCheckout = async (args: readonly string[]) => (await exec(checkout, "git", args)).trim();
   // Continuing a PR, the checkout is on its branch; else prep makes it.
   await inCheckout(pr === undefined ? ["checkout", "-q", "--detach", start] : ["checkout", "-q", "-b", branch, start]);
-  console.log(`Building ticket #${ticket} of ${repo} ${pr === undefined ? `from ${defaultBranch}` : `on PR #${pr}`} at ${start}.`);
+  console.log(
+    `Building ticket #${ticket} of ${repo} ${pr === undefined ? `from ${baseBranch}` : `on PR #${pr}`} at ${start}; ` +
+      `its PR ${pr === undefined ? "would target" : "targets"} ${prTarget}.`,
+  );
 
   let failure: unknown;
   let base = start;
@@ -194,6 +227,7 @@ async function dryRun(clone: string, chosen: number | undefined): Promise<void> 
       repo,
       ticket,
       pr,
+      spec,
       scratchDir,
       token,
       onBase: async (baseSha) => {

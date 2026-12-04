@@ -108,7 +108,9 @@ async function dryRun(clone: string, chosen: string | undefined): Promise<void> 
     // The same read and decision as implementer.yml's "Pick the next job".
     const pages: unknown = JSON.parse(await exec(clone, "gh", ["api", "--paginate", "--slurp", `repos/${repo}/issues?state=open&per_page=100`]));
     if (!Array.isArray(pages)) throw new Error("gh api returned no pages of issues.");
-    const picked = pick({ issues: pages.flat() });
+    // A decompose doesn't depend on the default branch; the pick needs one.
+    const defaultBranch = (await exec(clone, "gh", ["repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"])).trim();
+    const picked = pick({ issues: pages.flat(), defaultBranch });
     if (picked.action !== "decompose") {
       console.log("No Building spec without sub-issues: the pick wouldn't decompose. Name one with --spec <n>.");
       return;

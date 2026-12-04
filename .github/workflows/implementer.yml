@@ -1,11 +1,14 @@
 # The implementer task (docs/factory-design.md §7), called by a target repo's
 # stub. Everything here runs in the target repo: its minutes, logs and secrets.
 #
-# An allowlisted actor adds `agent:ready`, the daily backstop fires at 02:00
-# UTC, the previous run chains on, or a failed review sends its PR back for
-# rework (review.yml); the run claims the ticket the pick chooses, the agent
-# builds it with the factory plugin, and on outcome `done` the branch is
-# pushed and the PR opened as `claude[bot]`. The agent session runs in a
+# An allowlisted actor adds `agent:ready` (or `agent:spec`, which readies a
+# spec's sub-tickets), the daily backstop fires at 02:00 UTC, the previous
+# run chains on, or a failed review sends its PR back for rework
+# (review.yml); the run claims the ticket the pick chooses, the agent builds
+# it with the factory plugin, and on outcome `done` the branch is pushed and
+# the PR opened as `claude[bot]`: into the default branch, or for a spec's
+# sub-ticket into the spec's integration branch, which the run's branch is
+# cut from. The agent session runs in a
 # bwrap sandbox, driven by the factory's TypeScript entrypoint (ADR 0001): it
 # sees the model token and nothing else of the runner, its processes
 # included, so it can't push, post or mint a token. If the ticket's
@@ -55,7 +58,8 @@ on:
 
 jobs:
   implement:
-    # Four triggers (§7.1): an allowlisted human adds `agent:ready`; the daily
+    # Four triggers (§7.1): an allowlisted human adds `agent:ready`, or `agent:spec`
+    # to a spec, which a run readies the sub-tickets of; the daily
     # backstop; chaining, a dispatch with no inputs fired by the previous run;
     # or rework, a dispatch with ticket, PR and round fired by a failed review
     # (review.yml's rework job). Both dispatches use GITHUB_TOKEN, so come from
@@ -67,7 +71,7 @@ jobs:
     if: >-
       (github.event_name == 'issues'
         && github.event.action == 'labeled'
-        && github.event.label.name == 'agent:ready'
+        && (github.event.label.name == 'agent:ready' || github.event.label.name == 'agent:spec')
         && !github.event.issue.pull_request
         && contains(format(',{0},', inputs.allowlist), format(',{0},', github.triggering_actor))
         && !endsWith(github.triggering_actor, '[bot]'))
@@ -89,11 +93,11 @@ jobs:
     # ticket the pick chooses (§7.5). Only the events that can pass the `if` share
     # the group, so a skipped stub job (a PR push, another label, review's
     # backstop, the architecture scan, explore) can never take the pending slot from a
-    # real run. The allowlist check is left out: an `agent:ready` from someone
+    # real run. The allowlist check is left out: an `agent:ready` or `agent:spec` from someone
     # off it can still take the slot.
     concurrency:
       group: >-
-        ${{ ((github.event_name == 'issues' && github.event.label.name == 'agent:ready' && !github.event.issue.pull_request)
+        ${{ ((github.event_name == 'issues' && (github.event.label.name == 'agent:ready' || github.event.label.name == 'agent:spec') && !github.event.issue.pull_request)
           || (github.event_name == 'schedule' && github.event.schedule != '0 3 */2 * *')
           || (github.event_name == 'workflow_dispatch' && !github.event.inputs.ticket && !github.event.inputs.pr && github.event.inputs.task != 'explore' && github.triggering_actor == 'github-actions[bot]')
           || (github.event_name == 'workflow_dispatch' && github.event.inputs.ticket && github.event.inputs.pr && github.event.inputs.round))
@@ -187,6 +191,11 @@ jobs:
       # spec (§7 step 2). The chain step asks the same module, so the two
       # always agree. Rework takes the pick too, which may not be the ticket
       # the failed review sent back; the round is recorded only when it is.
+      # First it readies a Building spec's open sub-tickets that have no
+      # `agent:` label yet (`ready`), which the pick already counts as Ready;
+      # GITHUB_TOKEN's label writes start no run. A build has a base and a PR
+      # target: the default branch for a plain ticket, the spec's integration
+      # branch `agent/spec-<n>` for a sub-ticket (SPEC set).
       - name: Pick the next job
         id: pick
         if: env.AT_CAP != 'true'
@@ -200,6 +209,10 @@ jobs:
           echo "FACTORY_NODE=$FACTORY_NODE" >> "$GITHUB_ENV"
           decision="$(gh api --paginate --slurp "repos/$GH_REPO/issues?state=open&per_page=100" \
             | jq 'add // []' | "$FACTORY_NODE" "$FACTORY/src/implementer/pick-main.ts")"
+          for t in $(jq -r '.ready[]' <<< "$decision"); do
+            gh issue edit "$t" --add-label agent:ready
+            echo "Readied #$t, a sub-ticket of a Building spec." >> "$GITHUB_STEP_SUMMARY"
+          done
           # Decompose (§8c): this job only claims the spec; the decompose
           # job slices it. DECOMPOSE, not SPEC: SPEC is a sub-ticket's spec.
           spec="$(jq -r 'select(.action == "decompose") | .spec' <<< "$decision")"
@@ -215,8 +228,13 @@ jobs:
               | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          echo "TICKET=$ticket" >> "$GITHUB_ENV"
-          echo "BRANCH=agent/issue-$ticket" >> "$GITHUB_ENV"
+          {
+            echo "TICKET=$ticket"
+            echo "BRANCH=agent/issue-$ticket"
+            echo "SPEC=$(jq -r '.spec // empty' <<< "$decision")"
+            echo "BASE_BRANCH=$(jq -r '.base' <<< "$decision")"
+            echo "PR_BASE=$(jq -r '.prTarget' <<< "$decision")"
+          } >> "$GITHUB_ENV"
           if [ -n "$REWORK_TICKET" ] && [ "$REWORK_TICKET" = "$ticket" ]; then
             echo "ROUND=$REWORK_ROUND" >> "$GITHUB_ENV"
           fi
@@ -258,7 +276,7 @@ jobs:
           gh issue edit "$TICKET" --remove-label agent:ready --add-label agent:in-progress
 
       # An open PR from the ticket's branch means rework on request: the run
-      # continues that PR rather than starting over from the default branch.
+      # continues that PR rather than starting over from its base.
       - name: Find an open PR to continue
         if: env.TICKET != ''
         env:
@@ -268,14 +286,25 @@ jobs:
             | "$FACTORY/scripts/implementer/pr-to-continue")"
           echo "PR_NUMBER=$pr" >> "$GITHUB_ENV"
 
+      # A sub-ticket builds on its spec's integration branch, cut from the
+      # default branch's tip the first time a run needs it and reused after
+      # (scripts/implementer/integration-branch). A branch made with GITHUB_TOKEN
+      # starts no run.
+      - name: Make the integration branch
+        if: env.TICKET != '' && env.SPEC != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: '"$FACTORY/scripts/implementer/integration-branch" "$BASE_BRANCH" "$DEFAULT_BRANCH" | tee -a "$GITHUB_STEP_SUMMARY"'
+
       # No persisted credentials: the checkout's git config must hold no
       # token, and the push step brings its own.
       - name: Check out the target repo
         if: env.TICKET != ''
         uses: actions/checkout@v6
         with:
-          # The PR branch when continuing a PR, else the default branch.
-          ref: ${{ env.PR_NUMBER != '' && env.BRANCH || '' }}
+          # The PR branch when continuing a PR, else the pick's base: the
+          # default branch, or a sub-ticket's integration branch.
+          ref: ${{ env.PR_NUMBER != '' && env.BRANCH || env.BASE_BRANCH }}
           persist-credentials: false
 
       # The sandbox's toolchain, outside the agent: scripts/setup-sandbox (the
@@ -403,7 +432,7 @@ jobs:
           git() { command git -c "http.${GITHUB_SERVER_URL}/.extraheader=" "$@"; }
 
           # Without an open PR, a leftover branch (its PR closed or merged) is
-          # deleted, so the fresh branch from the default branch can be pushed
+          # deleted, so the fresh branch from its base can be pushed
           # without a force-push.
           if [ -z "$PR_NUMBER" ]; then
             leftover="$(git ls-remote --heads "$remote" "refs/heads/$BRANCH" | cut -f1)"
@@ -425,7 +454,7 @@ jobs:
             pr_url="$(GH_TOKEN="$GITHUB_TOKEN_FOR_READS" gh pr view "$PR_NUMBER" --json url --jq .url)"
           else
             pr_url="$(GH_TOKEN="$token" gh pr create \
-              --base "$DEFAULT_BRANCH" --head "$BRANCH" \
+              --base "$PR_BASE" --head "$BRANCH" \
               --title "$title" --body-file "$RUNNER_TEMP/pr-body.md")"
           fi
           # Read by the job summary, written once by the job's last step so

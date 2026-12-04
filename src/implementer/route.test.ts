@@ -211,6 +211,36 @@ test("the PR body must close this ticket, not another, and carry real headings",
   assert.deepEqual((await absent.route()).problems, ["The agent wrote no PR body."]);
 });
 
+/**
+ * A sub-ticket's run: its branch cut from the spec's integration branch,
+ * which holds earlier sub-PRs (and anything else pushed to it) that the
+ * default branch lacks. `earlier` is committed on the integration branch
+ * before the run starts.
+ */
+function subTicketRun(earlier: Record<string, string>): Scenario {
+  const s = scenario();
+  git(s.repo, "checkout", "-qb", "agent/spec-9", "main");
+  git(s.repo, "branch", "-qD", "agent/issue-7");
+  for (const [path, content] of Object.entries(earlier)) s.put(path, content);
+  const baseSha = git(s.repo, "rev-parse", "HEAD");
+  git(s.repo, "checkout", "-qb", "agent/issue-7");
+  s.put("app.sh", "one\nzero\ntwo\n");
+  s.out(DONE, GOOD_BODY);
+  const route = () =>
+    routeRun({ factoryDir, repoDir: s.repo, ticket: 7, branch: "agent/issue-7", baseSha, defaultClaudeMd: s.defaultClaudeMd });
+  return { ...s, baseSha, route };
+}
+
+test("a sub-ticket's done, on the integration branch, routes done and is judged on this run's commits only", async () => {
+  const s = subTicketRun({ "app.sh": "one\nzero\n", ".github/workflows/x.yml": "on: push\n" });
+  assert.deepEqual(await s.route(), { route: "done", problems: [], warnings: [] });
+});
+
+test("a sub-ticket's ## Checks is still compared with the default branch's, not the integration branch's", async () => {
+  const s = subTicketRun({ "CLAUDE.md": CLAUDE_MD.replace("npm test\n", "npm test -- --bail\n") });
+  assert.equal((await s.route()).route, "checks-changed");
+});
+
 test("uncommitted changes are a warning, not a failure", async () => {
   const s = doneRun();
   s.put("app.sh", "one\ntwo\nthree\n", false);

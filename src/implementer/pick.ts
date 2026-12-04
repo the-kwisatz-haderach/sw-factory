@@ -6,17 +6,39 @@
 export const READY_LABEL = "agent:ready";
 /** A spec in Building: the factory builds its sub-tickets. */
 export const SPEC_LABEL = "agent:spec";
+/** Every label the factory sets starts with it. */
+const AGENT_PREFIX = "agent:";
 
 export interface Snapshot {
   /** Every open issue, as GET /repos/{owner}/{repo}/issues lists them. */
   readonly issues: readonly unknown[];
+  /** The repo's default branch: a plain ticket's base and PR target. */
+  readonly defaultBranch: string;
 }
 
-export type Pick =
-  | { readonly action: "build"; readonly ticket: number }
+/** What the run does. */
+export type Job =
+  | {
+      readonly action: "build";
+      readonly ticket: number;
+      /** The Building spec a sub-ticket belongs to; null for a plain ticket. */
+      readonly spec: number | null;
+      /** The branch the ticket's branch is cut from. */
+      readonly base: string;
+      /** The branch its PR merges into. */
+      readonly prTarget: string;
+    }
   /** A Building spec with no sub-issues: the decompose task slices it (§8c). */
   | { readonly action: "decompose"; readonly spec: number }
   | { readonly action: "nothing" };
+
+export type Pick = Job & {
+  /** Open sub-tickets of a Building spec to label `agent:ready` before the job. */
+  readonly ready: readonly number[];
+};
+
+/** A Building spec's integration branch: its sub-tickets' base and PR target. */
+export const integrationBranch = (spec: number) => `agent/spec-${spec}`;
 
 /** What the pick reads of an open issue. */
 interface OpenIssue {
@@ -38,20 +60,31 @@ export function pick(snapshot: Snapshot): Pick {
     const issue = openIssue(raw);
     return issue === undefined ? [] : [issue];
   });
+  // Each Building spec, by the URL its sub-tickets name it by.
+  const building = new Map(tickets.filter((t) => t.labels.includes(SPEC_LABEL)).map((t) => [t.url, t.number]));
+  const specOf = (t: OpenIssue) => (t.parentUrl === null ? undefined : building.get(t.parentUrl));
+  // A Building spec's sub-tickets with no factory state yet become Ready;
+  // one in any `agent:` state (Needs human, Failed, In review…) is left as
+  // it is. The pick counts them Ready already, so it agrees with the
+  // writes the workflow makes before the job.
+  const readied = tickets.filter((t) => specOf(t) !== undefined && !t.labels.some((l) => l.startsWith(AGENT_PREFIX)));
+  const writes = readied.map((t) => t.number);
   const decompose = toDecompose(tickets);
-  if (decompose !== undefined) return { action: "decompose", spec: decompose };
-  const building = new Set(tickets.filter((t) => t.labels.includes(SPEC_LABEL)).map((t) => t.url));
+  if (decompose !== undefined) return { action: "decompose", spec: decompose, ready: writes };
   const ready = tickets
-    .filter((t) => t.labels.includes(READY_LABEL))
+    .filter((t) => t.labels.includes(READY_LABEL) || readied.includes(t))
     // A sub-ticket waits for its spec: built on its own, it would land on
     // the default branch out of order. A spec in another repo, or closed,
     // isn't in the snapshot, so is never Building here.
     // On the frontier only: a slice is never built before the slices it
     // depends on.
-    .filter((t) => t.parentUrl === null || (building.has(t.parentUrl) && t.openBlockers === 0))
+    .filter((t) => t.parentUrl === null || (specOf(t) !== undefined && t.openBlockers === 0))
     .sort(oldestFirst);
   const first = ready[0];
-  return first === undefined ? { action: "nothing" } : { action: "build", ticket: first.number };
+  if (first === undefined) return { action: "nothing", ready: writes };
+  const spec = specOf(first) ?? null;
+  const branch = spec === null ? snapshot.defaultBranch : integrationBranch(spec);
+  return { action: "build", ticket: first.number, spec, base: branch, prTarget: branch, ready: writes };
 }
 
 /**

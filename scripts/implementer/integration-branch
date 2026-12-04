@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Usage: GH_REPO=<owner/repo> integration-branch <agent/spec-n> <default-branch>
+# Makes sure a Building spec's integration branch exists on GH_REPO: cut
+# from the default branch's tip by the first run that needs it, reused as it
+# is by every later one, never moved (it isn't synced with the default branch
+# while building). A branch made by another run between the read and the
+# write is reused. Prints "created <branch> at <sha>" or "reused <branch> at
+# <sha>". Exits 2 for a branch that isn't agent/spec-<n>, before any call.
+set -euo pipefail
+branch="$1" default_branch="$2"
+[[ "$branch" =~ ^agent/spec-[1-9][0-9]*$ ]] || { echo "$branch is not an integration branch." >&2; exit 2; }
+
+tip() { gh api "repos/$GH_REPO/git/ref/heads/$1" --jq .object.sha; }
+if sha="$(tip "$branch" 2> /dev/null)"; then
+  echo "reused $branch at $sha"
+  exit 0
+fi
+from="$(tip "$default_branch")"
+if gh api -X POST "repos/$GH_REPO/git/refs" -f "ref=refs/heads/$branch" -f "sha=$from" > /dev/null; then
+  echo "created $branch at $from"
+  exit 0
+fi
+# The write fails if the branch exists by now: reuse it, else fail.
+echo "reused $branch at $(tip "$branch")"
