@@ -22,15 +22,17 @@
 #   trace implementer: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUN_URL FACTORY_SHA EXECUTION_FILE OUT_DIR JOB_STATUS USAGE_LIMITED TICKET ROUTE PR_URL PR_NUMBER ROUND BASE_SHA
 #   trace review: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUN_URL FACTORY_SHA EXECUTION_FILE OUT_DIR JOB_STATUS USAGE_LIMITED TICKET PR_NUMBER BASE_TIP GH_TOKEN ALLOWLIST
 #   trace architecture-scan: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUN_URL FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED FILE_OUTCOME SCAN_SHA
-#   trace explore: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUN_URL FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED APPLY_OUTCOME TICKETS EXPLORE_SHA
+#   trace explore: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUN_URL FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED APPLY_OUTCOME HAND_BACK_OUTCOME TICKETS EXPLORE_SHA
 #   summary implementer: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE OUT_DIR JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL TICKET ROUTE PR_URL PR_NUMBER ROUND RUNS_TODAY DAILY_CAP CHAINED BASE_SHA
 #   summary review: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE OUT_DIR JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL TICKET PR_NUMBER HEAD_SHA BASE_TIP
 #   summary architecture-scan: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL FILE_OUTCOME SCAN_SHA DEFAULT_BRANCH
-#   summary explore: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL APPLY_OUTCOME TICKETS EXPLORE_SHA DEFAULT_BRANCH CHAINED
+#   summary explore: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL APPLY_OUTCOME HAND_BACK_OUTCOME TICKETS EXPLORE_SHA DEFAULT_BRANCH CHAINED
 # Facts that may be empty by design: USAGE_LIMITED (not limited), ROUTE (no
 # route yet), PR_URL and PR_NUMBER (no PR), ROUND (not a rework), CHAINED
 # (not chained), TICKET for review (a PR naming no ticket), ARTIFACT_URL (no
-# transcript uploaded). Review's round is counted from the ticket's history
+# transcript uploaded), TICKETS and EXPLORE_SHA for explore (a run whose only
+# work was handing back architecture candidates, which has no transcript
+# either). Review's round is counted from the ticket's history
 # (scripts/review/review-history, under GH_TOKEN), and left out if it
 # can't be read.
 #
@@ -55,11 +57,21 @@ langfuse_line="$temp/run-record-langfuse.md"
 filed="$temp/filed.txt"
 # Written by explore's posting step: what it posted, in one line.
 applied="$temp/applied.txt"
+# Written by explore's hand-back step: what it handed back, in one line.
+handed_back="$temp/handed-back.txt"
+
+# no_batch: whether this explore run's hand-back step ran with no ticket
+# Exploring, so it claimed nothing and started no session.
+no_batch() {
+  [ -z "${TICKETS:-}" ] || return 1
+  case "${HAND_BACK_OUTCOME:-}" in success|failure|cancelled) return 0 ;; *) return 1 ;; esac
+}
 
 # The one reading of how the run ended, into $end: usage-limited or failed;
 # for the implementer done, needs-human or checks-changed; for review pass or
 # fail, the verdict the post job will post, with its status description in
-# $description; for the scan filed; for explore applied.
+# $description; for the scan filed; for explore applied, or handed-back
+# when its only work was handing back architecture candidates.
 read_ending() {
   end=failed description=""
   if [ "${USAGE_LIMITED:-}" = "true" ]; then end=usage-limited; return; fi
@@ -70,6 +82,9 @@ read_ending() {
   # Posted findings stay posted, whatever broke after the posting step.
   if [ "$task" = "explore" ] && [ "${APPLY_OUTCOME:-}" = "success" ] && [ -s "$applied" ]; then
     end=applied; return
+  fi
+  if [ "$task" = "explore" ] && no_batch && [ "$HAND_BACK_OUTCOME" = "success" ] && [ -s "$handed_back" ]; then
+    end=handed-back; return
   fi
   if [ "${JOB_STATUS:-}" != "success" ]; then return; fi
   case "$task" in
@@ -90,7 +105,7 @@ score() {
   case "$end" in
     usage-limited|failed|needs-human) echo "$end" ;;
     checks-changed) echo "needs-human" ;;
-    done|filed|applied) echo "done" ;;
+    done|filed|applied|handed-back) echo "done" ;;
     pass|fail) echo "done $end" ;;
   esac
 }
@@ -113,9 +128,16 @@ outcome_line() {
     architecture-scan:usage-limited) echo "usage limit hit; nothing filed, the next scheduled scan is the retry" ;;
     architecture-scan:filed) head -n1 "$filed" ;;
     architecture-scan:failed) echo "\`failed\` (job ${JOB_STATUS:-unknown}); nothing filed by this step" ;;
-    explore:usage-limited) echo "usage limit hit; nothing posted, the batch stays \`agent:in-progress\`" ;;
+    explore:usage-limited) echo "usage limit hit; nothing posted, report-failure puts each ticket still \`agent:in-progress\` back in \`agent:explore\`" ;;
     explore:applied) head -n1 "$applied" ;;
-    explore:failed) echo "\`failed\` (job ${JOB_STATUS:-unknown}); nothing posted, the batch stays \`agent:in-progress\`" ;;
+    explore:handed-back) echo "nothing to explore; the architecture candidates were handed back" ;;
+    explore:failed)
+      if no_batch; then
+        echo "\`failed\` (job ${JOB_STATUS:-unknown}) handing back the architecture candidates; no batch was claimed"
+      else
+        echo "\`failed\` (job ${JOB_STATUS:-unknown}); report-failure moves each ticket still \`agent:in-progress\` to \`agent:failed\`"
+      fi
+      ;;
   esac
 }
 
@@ -203,13 +225,15 @@ architecture_scan_lines() {
 }
 
 explore_lines() {
-  local batch=""
+  local batch="" explored="\`${EXPLORE_SHA:-unknown}\` on ${DEFAULT_BRANCH:-unknown}"
   [ -z "${TICKETS:-}" ] || batch="$(sed -E 's/(^| )([0-9])/\1#\2/g; s/ /, /g' <<< "$TICKETS")"
+  if no_batch; then batch=none explored="nothing (no ticket was Exploring)"; fi
   echo "### Explore run"
   echo
   echo "- **Batch:** ${batch:-unknown}"
-  echo "- **Explored:** \`${EXPLORE_SHA:-unknown}\` on ${DEFAULT_BRANCH:-unknown}"
+  echo "- **Explored:** $explored"
   echo "- **Outcome:** $(outcome_line)"
+  if [ -s "$handed_back" ]; then echo "- **Hand-backs:** $(head -n1 "$handed_back")"; fi
   echo "- **Chained:** ${CHAINED:-no: the run did not post its findings, or broke after}"
 }
 

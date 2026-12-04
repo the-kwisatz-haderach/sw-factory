@@ -51,14 +51,16 @@ test("explore runs on Opus", () => {
   assert.equal(session.model, "claude-opus-5-5");
 });
 
-test("the CLI loads the plugin, adds the output directory and allows reading, read-only git, sub-agents and Write", () => {
+// The skill holds the whole procedure and calls no other skill, so the
+// session gets no Skill tool, nor sub-agents that could call one.
+test("the CLI loads the plugin, adds the output directory and allows reading, read-only git and Write: no skills, no sub-agents", () => {
   assert.deepEqual(session.cliArgs, [
     "--plugin-dir", "/tmp/factory",
     "--add-dir", "/tmp/factory",
     "--add-dir", "/tmp/explore/out",
     "--append-system-prompt-file", "/tmp/factory/system.md",
     "--allowedTools",
-    "Read,Glob,Grep,Skill,Agent,Task,TodoWrite,Write,Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(git ls-files:*),Bash(git rev-parse:*),Bash(ls:*),Bash(wc:*)",
+    "Read,Glob,Grep,TodoWrite,Write,Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(git ls-files:*),Bash(git rev-parse:*),Bash(ls:*),Bash(wc:*)",
     "--disallowedTools", "Bash(git push:*),Bash(git commit:*),Bash(gh:*)",
   ]);
 });

@@ -37,6 +37,10 @@ writes_by_design() {
     scripts/rotate-credentials) ;;
     # A thin wrapper: board/plan decides the moves, sweep applies them.
     scripts/board/sweep) ;;
+    # A thin wrapper: explore/to-apply and explore/after-failure decide the
+    # comments and label moves, apply makes them, the same way for all three
+    # of explore's write steps.
+    scripts/explore/apply) ;;
     *) return 1 ;;
   esac
 }

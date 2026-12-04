@@ -26,13 +26,12 @@ explore="$(job "$workflows/explore.yml" explore)"
 gate="$(awk '/^    if: >-$/ { s = 1; next } s && /^    [a-z-]+:/ { exit } s' <<< "$explore" | flat)"
 implement="$(job "$workflows/implementer.yml" implement)"
 
-expect_output "explore's gate and its concurrency group both take an agent:explore label on an issue" 2 \
-  count "github.event_name == 'issues' && github.event.label.name == 'agent:explore' && !github.event.issue.pull_request" \
+# The group checks the allowlist and refuses a bot too, so a label nobody may
+# act on can't take the factory-explore slot from a run waiting in it.
+expect_output "explore's gate and its concurrency group both take an agent:explore label on an issue, by an allowlisted human only" 2 \
+  count "github.event_name == 'issues' && github.event.label.name == 'agent:explore' && !github.event.issue.pull_request && contains(format(',{0},', inputs.allowlist), format(',{0},', github.triggering_actor)) && !endsWith(github.triggering_actor, '[bot]')" \
   < <(flat <<< "$explore" | sed "s/ && github.event.action == 'labeled'//")
 expect_status "explore's gate takes only a labeled event" 0 grep -qF "github.event.action == 'labeled'" <<< "$gate"
-expect_status "explore's gate takes only an allowlisted actor" 0 \
-  grep -qF "contains(format(',{0},', inputs.allowlist), format(',{0},', github.triggering_actor))" <<< "$gate"
-expect_status "explore's gate refuses a bot" 0 grep -qF "!endsWith(github.triggering_actor, '[bot]')" <<< "$gate"
 expect_output "explore's gate and its group both take the 02:00 backstop cron" 2 \
   count "(github.event_name == 'schedule' && github.event.schedule == '0 2 * * *')" < <(flat <<< "$explore")
 expect_status "the stub's backstop cron is 02:00 daily" 0 grep -qx '    - cron: "0 2 \* \* \*"' "$stub"
@@ -82,10 +81,14 @@ expect_status "a run waits for the one before; none is cancelled" 0 \
   grep -qx '      cancel-in-progress: false' <<< "$explore"
 expect_status "the group is factory-explore" 0 grep -qF "&& 'factory-explore' ||" <<< "$explore"
 
-# The allowlist is the implementer's: one set of owners starts runs.
+# The allowlist is the implementer's humans: one set of owners starts runs.
+# Its bots are left out, since the gate refuses a bot's label anyway.
 default() { awk '/^      allowlist:$/ { in_input = 1 } in_input && /^        default:/ { print; exit }' "$workflows/$1"; }
-expect_status "explore defaults to the implementer's allowlist" 0 \
-  sh -c '[ -n "$1" ] && [ "$1" = "$2" ]' _ "$(default implementer.yml)" "$(default explore.yml)"
+logins() { tr -d '"' <<< "${1#*default: }"; }
+humans() { logins "$1" | tr ',' '\n' | grep -v '\[bot\]$' | paste -sd, -; }
+expect_output "explore defaults to the implementer's allowlist without its bots" "$(humans "$(default implementer.yml)")" \
+  logins "$(default explore.yml)"
+expect_status "the implementer's allowlist has a human on it" 0 test -n "$(humans "$(default implementer.yml)")"
 
 # The entrypoint's budget is 17 min (src/explore/main.ts): the agent step
 # backs it up, and the job leaves the telemetry its margin.

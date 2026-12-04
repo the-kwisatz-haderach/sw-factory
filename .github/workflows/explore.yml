@@ -39,10 +39,11 @@ on:
       allowlist:
         description: >-
           Comma-separated logins, no spaces, that may start a run. Checked
-          against who added the label, not who opened the ticket. Bots on it
-          start nothing here: adding agent:explore is a human trigger.
+          against who added the label, not who opened the ticket. Humans only:
+          adding agent:explore is a human trigger, so a bot on it starts
+          nothing. The implementer's default without its bots.
         type: string
-        default: "the-kwisatz-haderach,claude[bot]"
+        default: "the-kwisatz-haderach"
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: true
@@ -82,11 +83,13 @@ jobs:
     # first claimed already moved on, and explores what is left. Only the
     # events that can pass the `if` share the group, so a skipped stub job (a
     # PR push, another label, the scan's cron, another dispatch) can never
-    # take a pending run's slot. The allowlist check is left out, as the
-    # implementer's is.
+    # take a pending run's slot; nor can a label a bot or someone off the
+    # allowlist adds, so the group checks them too.
     concurrency:
       group: >-
-        ${{ ((github.event_name == 'issues' && github.event.label.name == 'agent:explore' && !github.event.issue.pull_request)
+        ${{ ((github.event_name == 'issues' && github.event.label.name == 'agent:explore' && !github.event.issue.pull_request
+              && contains(format(',{0},', inputs.allowlist), format(',{0},', github.triggering_actor))
+              && !endsWith(github.triggering_actor, '[bot]'))
           || (github.event_name == 'schedule' && github.event.schedule == '0 2 * * *')
           || (github.event_name == 'workflow_dispatch' && github.event.inputs.task == 'explore' && github.triggering_actor == 'github-actions[bot]'))
           && 'factory-explore' || format('factory-explore-{0}', github.run_id) }}
@@ -180,21 +183,19 @@ jobs:
       # so explore never judges one (§8b): it goes straight back from
       # Exploring to Needs human, with a comment pointing there, whatever
       # the batch's session does. `to-apply` allows that move only for a
-      # split-out candidate. The comment goes first, so the ticket never sits
-      # in Needs human without it.
+      # split-out candidate. `apply` posts the comment first, so the ticket
+      # never sits in Needs human without it. What it handed back reaches the
+      # job summary through run-record, a run with no batch included.
       - name: Hand back architecture candidates
+        id: hand-back
         if: env.CANDIDATES != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           "$FACTORY/node_modules/.bin/tsx" "$FACTORY/src/explore/main.ts" --hand-backs > "$RUNNER_TEMP/hand-backs.json"
-          decision="$("$FACTORY/scripts/explore/to-apply" "$RUNNER_TEMP/hand-backs.json" '[]' "$CANDIDATES")"
-          while IFS= read -r write; do
-            ticket="$(jq -r .ticket <<< "$write")"
-            jq -r .comment <<< "$write" | gh issue comment "$ticket" --body-file - > /dev/null
-            gh issue edit "$ticket" --remove-label "$(jq -r .remove <<< "$write")" --add-label "$(jq -r .add <<< "$write")"
-          done < <(jq -c '.writes[]' <<< "$decision")
-          jq -r .summary <<< "$decision" | tee -a "$GITHUB_STEP_SUMMARY"
+          "$FACTORY/scripts/explore/to-apply" "$RUNNER_TEMP/hand-backs.json" '[]' "$CANDIDATES" > "$RUNNER_TEMP/hand-back-writes.json"
+          "$FACTORY/scripts/explore/apply" "$RUNNER_TEMP/hand-back-writes.json"
+          jq -r .summary "$RUNNER_TEMP/hand-back-writes.json" | tee "$RUNNER_TEMP/handed-back.txt"
 
       # The default branch whatever ref the event names. Full history, for
       # whether a ticket is already done. No persisted credentials: the agent
@@ -208,8 +209,8 @@ jobs:
           persist-credentials: false
 
       # Its own step, before the session, so the trace and the job summary
-      # have it even when the session fails or times out: the commit explored,
-      # whose skills (a target repo's own) the agent could load (§11).
+      # have it even when the session fails or times out: the commit explored
+      # (§11).
       - name: Record the explored commit
         if: env.BATCH != ''
         run: echo "EXPLORE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
@@ -256,22 +257,18 @@ jobs:
       # a move from `agent:in-progress` to `agent:ready` or
       # `agent:needs-human` on a claimed ticket before a single one is made;
       # there is no close. GITHUB_TOKEN's events start no workflow run, so a
-      # move to Ready never starts the implementer. The comment goes first, so
-      # a ticket never reaches Ready without its finding. The log and the job
-      # summary get the counts only.
+      # move to Ready never starts the implementer. `apply` posts the comment
+      # first, so a ticket never reaches Ready without its finding. The log
+      # gets each move, the job summary the counts only.
       - name: Post the findings
         id: apply
         if: env.BATCH != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          decision="$("$FACTORY/scripts/explore/to-apply" "$RUNNER_TEMP/planned-writes.json" "$BATCH")"
-          while IFS= read -r write; do
-            ticket="$(jq -r .ticket <<< "$write")"
-            jq -r .comment <<< "$write" | gh issue comment "$ticket" --body-file - > /dev/null
-            gh issue edit "$ticket" --remove-label "$(jq -r .remove <<< "$write")" --add-label "$(jq -r .add <<< "$write")"
-          done < <(jq -c '.writes[]' <<< "$decision")
-          jq -r .summary <<< "$decision" | tee "$RUNNER_TEMP/applied.txt"
+          "$FACTORY/scripts/explore/to-apply" "$RUNNER_TEMP/planned-writes.json" "$BATCH" > "$RUNNER_TEMP/finding-writes.json"
+          "$FACTORY/scripts/explore/apply" "$RUNNER_TEMP/finding-writes.json"
+          jq -r .summary "$RUNNER_TEMP/finding-writes.json" | tee "$RUNNER_TEMP/applied.txt"
 
       # Chaining (§10): a burst of Exploring tickets clears without a human
       # re-labelling, but only after a clean run (should-chain decides, from
@@ -311,7 +308,9 @@ jobs:
       # The transcript, for seeing what the agent did (§11); `scripts/run-report`
       # digests it. A missing file is tolerated. It, the trace and the job
       # summary run after a failed, timed-out or cancelled agent step: its
-      # timeout is shorter than the job's, so they still get time.
+      # timeout is shorter than the job's, so they still get time. The trace
+      # and the job summary also record a run whose only work was handing back
+      # architecture candidates (§11): no session, so no transcript.
       - name: Upload the transcript
         id: transcript
         if: always() && steps.explore.outcome != 'skipped'
@@ -328,7 +327,7 @@ jobs:
       # keys, Langfuse down or its quota used up lose the trace and nothing
       # else; the job summary says which. Only this step holds the keys.
       - name: Trace the run in Langfuse
-        if: always() && steps.explore.outcome != 'skipped'
+        if: always() && (steps.explore.outcome != 'skipped' || steps.hand-back.outcome != 'skipped')
         continue-on-error: true
         # Inside the margin the agent step's timeout leaves the job (§13 item 16).
         timeout-minutes: 2
@@ -340,19 +339,21 @@ jobs:
           JOB_STATUS: ${{ job.status }}
           USAGE_LIMITED: ${{ steps.usage.outputs.limited }}
           APPLY_OUTCOME: ${{ steps.apply.outcome }}
+          HAND_BACK_OUTCOME: ${{ steps.hand-back.outcome }}
         run: '"$FACTORY/scripts/run-record" trace explore'
 
       # Deterministic, from what the steps above recorded, read by
       # scripts/run-record the same way as the trace. A run that didn't get
       # through posting reads as `failed`.
       - name: Write the job summary
-        if: always() && env.BATCH != ''
+        if: always() && (env.BATCH != '' || env.CANDIDATES != '')
         env:
           FACTORY_SHA: ${{ job.workflow_sha }}
           EXECUTION_FILE: ${{ runner.temp }}/claude-execution-output.json
           JOB_STATUS: ${{ job.status }}
           USAGE_LIMITED: ${{ steps.usage.outputs.limited }}
           APPLY_OUTCOME: ${{ steps.apply.outcome }}
+          HAND_BACK_OUTCOME: ${{ steps.hand-back.outcome }}
           ARTIFACT_NAME: explore-transcript-${{ github.run_attempt }}
           ARTIFACT_URL: ${{ steps.transcript.outputs.artifact-url }}
         run: '"$FACTORY/scripts/run-record" summary explore >> "$GITHUB_STEP_SUMMARY"'
@@ -395,11 +396,7 @@ jobs:
           for ticket in $(jq -r '.[]' <<< "$CLAIMED"); do
             gh issue view "$ticket" --json number,state,labels
           done | jq -s . > "$RUNNER_TEMP/claimed.json"
-          decision="$(.factory-plugin/scripts/explore/after-failure "$RUNNER_TEMP/claimed.json" "$USAGE_LIMITED" "$RUN_URL")"
-          jq -r '.left[]' <<< "$decision"
-          while IFS= read -r write; do
-            ticket="$(jq -r .ticket <<< "$write")"
-            jq -r .comment <<< "$write" | gh issue comment "$ticket" --body-file - > /dev/null
-            gh issue edit "$ticket" --remove-label "$(jq -r .remove <<< "$write")" --add-label "$(jq -r .add <<< "$write")"
-            echo "Ticket #$ticket: $(jq -r '"\(.remove) -> \(.add)"' <<< "$write")."
-          done < <(jq -c '.writes[]' <<< "$decision")
+          .factory-plugin/scripts/explore/after-failure "$RUNNER_TEMP/claimed.json" "$USAGE_LIMITED" "$RUN_URL" \
+            > "$RUNNER_TEMP/failure-writes.json"
+          jq -r '.left[]' "$RUNNER_TEMP/failure-writes.json"
+          .factory-plugin/scripts/explore/apply "$RUNNER_TEMP/failure-writes.json"

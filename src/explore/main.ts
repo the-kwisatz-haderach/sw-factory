@@ -31,14 +31,14 @@
 //     scratch clone of the local clone's checked-out commit and prints the
 //     prompt and the writes it would make. It only reads GitHub: nothing is
 //     claimed, posted or moved.
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { runAgentSession, type SandboxKind } from "../agent-session.ts";
 import { exec } from "../exec.ts";
 import { ticketClasses } from "../implementer/outcome.ts";
-import { describePlan, FINDINGS_FILE, handBacks, planWrites, type Plan } from "./plan.ts";
+import { describePlan, FINDINGS_FILE, handBacks, planWrites, readFindings, type Plan } from "./plan.ts";
 import { prepareExploreContext, readBatch } from "./prepare.ts";
 import { exploreSession } from "./session.ts";
 import { TRANSCRIPT_FILE } from "../transcript.ts";
@@ -80,13 +80,7 @@ async function runExplore(r: ExploreRun): Promise<Plan> {
     transcriptPath: join(r.scratchDir, TRANSCRIPT_FILE),
     logPath: join(r.scratchDir, "sandcastle.log"),
   });
-  let text: string;
-  try {
-    text = await readFile(join(outDir, FINDINGS_FILE), "utf8");
-  } catch {
-    throw new Error("The agent wrote no findings file.");
-  }
-  return planWrites(text, r.batch, await ticketClasses(FACTORY_DIR), openTickets.map((t) => t.number));
+  return planWrites(await readFindings(outDir), r.batch, await ticketClasses(FACTORY_DIR), openTickets.map((t) => t.number));
 }
 
 function required(name: string): string {

@@ -66,7 +66,12 @@ test("the task skill is started by the workflow only and calls no other factory 
 });
 
 test("the skill never lets a finding claim a reproduction", () => {
-  assert.ok(skill.includes("Never claim to have reproduced, run or observed anything"));
+  assert.ok(skill.includes("**Never:**\n"));
+  assert.ok(skill.includes("\n- claim to have reproduced, run or observed anything."));
+});
+
+test("the skill asks every recommendation but ready for a question with a recommended answer, as the planning does", () => {
+  assert.ok(skill.includes("  - `decide`, `close-not-planned` and `close-duplicate` each with at least one question."));
 });
 
 test("the system prompt names explore among the task skills", () => {

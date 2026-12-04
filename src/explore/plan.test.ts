@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { handBacks, planWrites } from "./plan.ts";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { handBacks, planWrites, readFindings } from "./plan.ts";
 
 const CLASSES = ["bug-fix", "behaviour-change", "refactor", "docs-config"];
 /** The repo's open tickets: the batch's own and #3; #2 is closed. */
@@ -162,10 +165,12 @@ const NOT_EASY = {
   ...(finding()["conditions"] as object),
   noOpenQuestions: { met: false, reason: "Whether to keep this one or #3." },
 };
+/** A close states its reason as a question for the owner, with the answer recommended. */
+const CLOSE_IT = [{ question: "Close this one?", recommendedAnswer: "Yes: #3 already asks for it." }];
 
 test("a duplicate of an open ticket moves to Needs human, recommending the close and leaving it to the owner", () => {
   const plan = planWrites(
-    file(finding({ conditions: NOT_EASY, duplicateOf: 3, recommendation: "close-duplicate" })),
+    file(finding({ conditions: NOT_EASY, duplicateOf: 3, questions: CLOSE_IT, recommendation: "close-duplicate" })),
     [7],
     CLASSES,
     OPEN,
@@ -200,7 +205,7 @@ test("a duplicate of a closed or unknown ticket, or of itself, is refused", () =
 });
 
 test("close-duplicate is refused without a duplicate, and ready is refused with one", () => {
-  assert.deepEqual(refused(file(finding({ conditions: NOT_EASY, recommendation: "close-duplicate" }))), [
+  assert.deepEqual(refused(file(finding({ conditions: NOT_EASY, questions: CLOSE_IT, recommendation: "close-duplicate" }))), [
     '#7: "close-duplicate" needs duplicateOf: the open ticket it duplicates.',
   ]);
   assert.deepEqual(refused(file(finding({ duplicateOf: 3 }))), ['#7: "ready" is refused: it may duplicate #3.']);
@@ -214,6 +219,7 @@ test("a ticket without merit moves to Needs human, recommending a close as not p
         merit: "no",
         conditions: NOT_EASY,
         proposedChange: "None: the cart already rounds per line since the tax rewrite.",
+        questions: CLOSE_IT,
         recommendation: "close-not-planned",
       }),
     ),
@@ -237,17 +243,32 @@ test("a ticket without merit moves to Needs human, recommending a close as not p
 });
 
 test("close-not-planned is refused for a ticket judged to have merit", () => {
-  assert.deepEqual(refused(file(finding({ conditions: NOT_EASY, recommendation: "close-not-planned" }))), [
+  assert.deepEqual(refused(file(finding({ conditions: NOT_EASY, questions: CLOSE_IT, recommendation: "close-not-planned" }))), [
     '#7: "close-not-planned" is refused: merit is "yes".',
   ]);
 });
 
+test("a close without a question is refused: its reason is stated as a question with a recommended answer", () => {
+  assert.deepEqual(
+    refused(file(finding({ merit: "no", conditions: NOT_EASY, recommendation: "close-not-planned" }))),
+    ['#7: "close-not-planned" needs at least one question with a recommended answer.'],
+  );
+  assert.deepEqual(
+    refused(file(finding({ conditions: NOT_EASY, duplicateOf: 3, recommendation: "close-duplicate" }))),
+    ['#7: "close-duplicate" needs at least one question with a recommended answer.'],
+  );
+  assert.deepEqual(refused(file(finding({ merit: "no", conditions: NOT_EASY, duplicateOf: null, recommendation: "close-duplicate" }))), [
+    '#7: "close-duplicate" needs duplicateOf: the open ticket it duplicates.',
+    '#7: "close-duplicate" needs at least one question with a recommended answer.',
+  ]);
+});
+
 test("an unknown recommendation, a plain close among them, is refused", () => {
-  for (const recommendation of ["close", "closed", "wontfix"]) {
+  for (const recommendation of ["close", "closed", "wontfix", 1]) {
     assert.deepEqual(
       refused(file(finding({ recommendation, merit: "no", questions: [{ question: "Close it?", recommendedAnswer: "Yes." }] }))),
-      [`#7: recommendation "${recommendation}" is unknown; it must be ready, decide, close-not-planned or close-duplicate.`],
-      recommendation,
+      ['Finding 1 (#7): "recommendation" must be ready, decide, close-not-planned or close-duplicate.'],
+      String(recommendation),
     );
   }
 });
@@ -327,8 +348,8 @@ test("no plan ever closes a ticket: every write is a comment and a move out of I
         recommendation: "decide",
         questions: [{ question: "Close it?", recommendedAnswer: "Yes, as not planned." }],
       }),
-      finding({ ticket: 9, merit: "no", conditions, recommendation: "close-not-planned" }),
-      finding({ ticket: 3, conditions, duplicateOf: 9, recommendation: "close-duplicate" }),
+      finding({ ticket: 9, merit: "no", conditions, questions: CLOSE_IT, recommendation: "close-not-planned" }),
+      finding({ ticket: 3, conditions, duplicateOf: 9, questions: CLOSE_IT, recommendation: "close-duplicate" }),
     ),
     [7, 8, 9, 3],
     CLASSES,
@@ -355,4 +376,12 @@ test("an architecture candidate is handed back to Needs human, unexplored, point
     { ticket: 12, comment: comment(12), remove: "agent:explore", add: "agent:needs-human" },
     { ticket: 15, comment: comment(15), remove: "agent:explore", add: "agent:needs-human" },
   ]);
+});
+
+test("an output directory without a findings file fails the run, saying so", async (t) => {
+  const outDir = mkdtempSync(join(tmpdir(), "explore-out-"));
+  t.after(() => rmSync(outDir, { recursive: true, force: true }));
+  await assert.rejects(readFindings(outDir), { message: "The agent wrote no findings file." });
+  writeFileSync(join(outDir, "findings.json"), file(finding()));
+  assert.equal(await readFindings(outDir), file(finding()));
 });
