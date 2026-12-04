@@ -4,8 +4,8 @@ here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/lib.sh"
 should_chain="$here/../implementer/should-chain"
 
-# Arguments: route, runs claimed today before this one, the cap, the oldest
-# ready ticket left (empty for none). Cap 4: this run is the 1st to the 4th.
+# Arguments: route, runs claimed today before this one, the cap, the ticket
+# the pick would build next (empty for none). Cap 4: this run is the 1st to the 4th.
 expect_status "done, room under the cap and a ticket left chains" 0 "$should_chain" "done" 0 4 12
 expect_status "needs-human chains" 0 "$should_chain" needs-human 2 4 12
 expect_status "a changed ## Checks hand-back chains" 0 "$should_chain" checks-changed 2 4 12

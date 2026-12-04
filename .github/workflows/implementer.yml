@@ -3,7 +3,7 @@
 #
 # An allowlisted actor adds `agent:ready`, the daily backstop fires at 02:00
 # UTC, the previous run chains on, or a failed review sends its PR back for
-# rework (review.yml); the run claims the oldest ready ticket, the agent
+# rework (review.yml); the run claims the ticket the pick chooses, the agent
 # builds it with the factory plugin, and on outcome `done` the branch is
 # pushed and the PR opened as `claude[bot]`. The agent session runs in a
 # bwrap sandbox, driven by the factory's TypeScript entrypoint (ADR 0001): it
@@ -81,7 +81,7 @@ jobs:
     timeout-minutes: 45
     # One run in flight per repo and at most one pending: a newer pending run
     # replaces the older, which strands nothing, since every run takes the
-    # oldest ready ticket (§7.5). Only the events that can pass the `if` share
+    # ticket the pick chooses (§7.5). Only the events that can pass the `if` share
     # the group, so a skipped stub job (a PR push, another label, review's
     # backstop, the architecture scan, explore) can never take the pending slot from a
     # real run. The allowlist check is left out: an `agent:ready` from someone
@@ -165,9 +165,21 @@ jobs:
             echo "AT_CAP=true" >> "$GITHUB_ENV"
           fi
 
-      # Rework takes the oldest ready ticket too, which may not be the one the
-      # failed review sent back; the round is recorded only when it is.
-      - name: Pick the oldest ready ticket
+      # Node 24 for the pick, and later for the entrypoint. The pick runs on
+      # it bare, by its own type stripping, so a run with nothing to do
+      # installs none of the factory's packages.
+      - name: Set up Node
+        if: env.AT_CAP != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      # The pick (src/implementer/pick.ts) reads every open issue, since a
+      # sub-ticket is buildable only on its spec's frontier, under a Building
+      # spec (§7 step 2). The chain step asks the same module, so the two
+      # always agree. Rework takes the pick too, which may not be the ticket
+      # the failed review sent back; the round is recorded only when it is.
+      - name: Pick the next job
         id: pick
         if: env.AT_CAP != 'true'
         env:
@@ -175,10 +187,15 @@ jobs:
           REWORK_TICKET: ${{ github.event.inputs.ticket }}
           REWORK_ROUND: ${{ github.event.inputs.round }}
         run: |
-          ticket="$(gh api --paginate --slurp "repos/$GH_REPO/issues?labels=agent%3Aready&state=open&per_page=100" \
-            | jq 'add // []' | "$FACTORY/scripts/implementer/pick-ticket")"
+          set -o pipefail
+          FACTORY_NODE="$(command -v node)"
+          echo "FACTORY_NODE=$FACTORY_NODE" >> "$GITHUB_ENV"
+          decision="$(gh api --paginate --slurp "repos/$GH_REPO/issues?state=open&per_page=100" \
+            | jq 'add // []' | "$FACTORY_NODE" "$FACTORY/src/implementer/pick-main.ts")"
+          ticket="$(jq -r 'select(.action == "build") | .ticket' <<< "$decision")"
           if [ -z "$ticket" ]; then
-            echo "No \`agent:ready\` ticket; nothing to do." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "No buildable \`agent:ready\` ticket (a sub-ticket counts only on a Building spec's frontier); nothing to do." \
+              | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           echo "TICKET=$ticket" >> "$GITHUB_ENV"
@@ -238,22 +255,14 @@ jobs:
           ref: ${{ env.PR_NUMBER != '' && env.BRANCH || '' }}
           persist-credentials: false
 
-      # The sandbox's toolchain, outside the agent: Node for the entrypoint,
-      # then scripts/setup-sandbox (the entrypoint's packages, the Claude Code
-      # CLI and Bubblewrap). Before factory-setup, so the target's own
+      # The sandbox's toolchain, outside the agent: scripts/setup-sandbox (the
+      # entrypoint's packages, the Claude Code CLI and Bubblewrap), on the
+      # Node the pick set up. Before factory-setup, so the target's own
       # toolchain comes first on PATH, which the sandbox inherits; the
-      # entrypoint runs on this Node by its path whatever factory-setup adds.
-      - name: Set up Node
-        if: env.TICKET != ''
-        uses: actions/setup-node@v4
-        with:
-          node-version: 24
-
+      # entrypoint runs on FACTORY_NODE by its path whatever factory-setup adds.
       - name: Set up the sandbox
         if: env.TICKET != ''
-        run: |
-          "$FACTORY/scripts/setup-sandbox" "$FACTORY"
-          echo "FACTORY_NODE=$(command -v node)" >> "$GITHUB_ENV"
+        run: '"$FACTORY/scripts/setup-sandbox" "$FACTORY"'
 
       # The sandbox gets the toolchain only through PATH: what factory-setup
       # installs outside the home dir and puts on PATH reaches the agent's
@@ -428,8 +437,9 @@ jobs:
         run: |
           set -o pipefail
           echo "CHAINED=no: the chain step broke" >> "$GITHUB_ENV"
-          next="$(gh api --paginate --slurp "repos/$GH_REPO/issues?labels=agent%3Aready&state=open&per_page=100" \
-            | jq 'add // []' | "$FACTORY/scripts/implementer/pick-ticket")"
+          decision="$(gh api --paginate --slurp "repos/$GH_REPO/issues?state=open&per_page=100" \
+            | jq 'add // []' | "$FACTORY_NODE" "$FACTORY/src/implementer/pick-main.ts")"
+          next="$(jq -r 'select(.action == "build") | .ticket' <<< "$decision")"
           if ! decision="$("$FACTORY/scripts/implementer/should-chain" "$ROUTE" "$RUNS_TODAY" "$DAILY_CAP" "$next")"; then
             echo "CHAINED=$decision" >> "$GITHUB_ENV"
             exit 0
