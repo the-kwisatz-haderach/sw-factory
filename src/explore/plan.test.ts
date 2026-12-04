@@ -20,6 +20,7 @@ function finding(overrides: Record<string, unknown> = {}): Record<string, unknow
       nameableChange: { met: true, reason: "The rounding in one function, checked by its unit test." },
       noAdrDecision: { met: true, reason: "No ADR covers totals." },
       noUnaskedChanges: { met: true, reason: "One internal function; no check, workflow or interface." },
+      noBusinessRule: { met: true, reason: "Fixes arithmetic; no price, limit or promise changes." },
       noOpenQuestions: { met: true, reason: "The ticket says which total and what it should be." },
     },
     duplicateOf: null,
@@ -65,6 +66,7 @@ test("an easy call moves to Ready with its finding as one comment", () => {
           "- [x] **Names its change and acceptance check without guessing:** The rounding in one function, checked by its unit test.",
           "- [x] **Needs no ADR-worthy decision and contradicts no ADR:** No ADR covers totals.",
           "- [x] **Touches no checks, workflows or public interface it doesn't ask for:** One internal function; no check, workflow or interface.",
+          "- [x] **Changes no business rule:** Fixes arithmetic; no price, limit or promise changes.",
           "- [x] **Leaves no question for the owner:** The ticket says which total and what it should be.",
           "",
           "---",
@@ -82,7 +84,7 @@ const refused = (text: string, batch = [7]) => {
   return plan.ok ? [] : plan.problems;
 };
 
-const CONDITION_NAMES = ["oneClass", "nameableChange", "noAdrDecision", "noUnaskedChanges", "noOpenQuestions"];
+const CONDITION_NAMES = ["oneClass", "nameableChange", "noAdrDecision", "noUnaskedChanges", "noBusinessRule", "noOpenQuestions"];
 
 test("ready is refused when any one easy-call condition isn't met", () => {
   for (const name of CONDITION_NAMES) {
@@ -314,6 +316,11 @@ test("a malformed findings file is refused, naming what is wrong", () => {
       "a missing condition",
       file(finding({ conditions: { ...conditions, noAdrDecision: undefined } })),
       ['Finding 1 (#7): "conditions.noAdrDecision" must be {met: true or false, reason: a non-empty string}.'],
+    ],
+    [
+      "a file from before the business-rule condition",
+      file(finding({ conditions: { ...conditions, noBusinessRule: undefined } })),
+      ['Finding 1 (#7): "conditions.noBusinessRule" must be {met: true or false, reason: a non-empty string}.'],
     ],
     [
       "a condition without a reason",

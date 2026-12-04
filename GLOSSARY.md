@@ -29,7 +29,7 @@ What an explore run concludes about one ticket: whether it has merit, what it wo
 _Avoid_: verdict (that is review's), triage result, plan, exploration
 
 **Easy call**:
-A finding that sends the ticket straight to Ready with no human in between: the ticket fits exactly one ticket class, has merit, can name its change and acceptance check without guessing, needs no ADR-worthy decision and contradicts no ADR, touches no checks, workflows or public interface it doesn't ask for, and leaves no question for the owner. Anything short of that goes to Needs human.
+A finding that sends the ticket straight to Ready with no human in between: the ticket fits exactly one ticket class, has merit, can name its change and acceptance check without guessing, needs no ADR-worthy decision and contradicts no ADR, touches no checks, workflows or public interface it doesn't ask for, changes no business rule (what customers pay, what users may do or receive, what they are promised, even when the ticket names the exact value), and leaves no question for the owner. Anything short of that goes to Needs human.
 _Avoid_: quick win, trivial ticket, auto-approve
 
 **Outcome file**:

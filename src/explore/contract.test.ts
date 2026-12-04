@@ -37,7 +37,7 @@ test("the skill names every field of a finding", () => {
 });
 
 test("the skill names the easy-call conditions and the merits the planning knows", () => {
-  assert.deepEqual(Object.keys(CONDITIONS), ["oneClass", "nameableChange", "noAdrDecision", "noUnaskedChanges", "noOpenQuestions"]);
+  assert.deepEqual(Object.keys(CONDITIONS), ["oneClass", "nameableChange", "noAdrDecision", "noUnaskedChanges", "noBusinessRule", "noOpenQuestions"]);
   for (const key of Object.keys(CONDITIONS)) assert.ok(skill.includes(`  - \`${key}\`: `), key);
   assert.deepEqual(MERITS, ["yes", "no", "unclear"]);
   assert.ok(skill.includes("`merit`: `yes`, `no` or `unclear`"));

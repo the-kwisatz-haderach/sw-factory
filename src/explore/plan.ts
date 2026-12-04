@@ -42,6 +42,7 @@ export const CONDITIONS = {
   nameableChange: "Names its change and acceptance check without guessing",
   noAdrDecision: "Needs no ADR-worthy decision and contradicts no ADR",
   noUnaskedChanges: "Touches no checks, workflows or public interface it doesn't ask for",
+  noBusinessRule: "Changes no business rule",
   noOpenQuestions: "Leaves no question for the owner",
 } as const;
 type Condition = keyof typeof CONDITIONS;
