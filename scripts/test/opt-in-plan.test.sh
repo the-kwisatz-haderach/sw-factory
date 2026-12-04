@@ -17,7 +17,8 @@ opted_in='{
     {"name": "agent:in-review", "color": "1d76db", "description": "PR open; waiting on automated review or the owner"},
     {"name": "agent:needs-human", "color": "d93f0b", "description": "Handed back: change the ticket, then re-add agent:ready"},
     {"name": "agent:failed", "color": "b60205", "description": "The run broke; re-add agent:ready to retry"},
-    {"name": "agent:explore", "color": "5319e7", "description": "Queued for explore: does it have merit, and is it an easy call?"}
+    {"name": "agent:explore", "color": "5319e7", "description": "Queued for explore: does it have merit, and is it an easy call?"},
+    {"name": "agent:spec", "color": "006b75", "description": "A spec being built whole: decomposed, built on its integration branch, one PR"}
   ],
   "secrets": ["CLAUDE_CODE_OAUTH_TOKEN"], "variables": [], "env": [],
   "app": "installed"
@@ -89,14 +90,19 @@ expect_output "an open PR with stale files is brought up to date" "do open-pr
 wait" \
   decide '.files.stub = "outdated" | .pr = {"number": 7, "current": false}'
 
-# Step 4: the six agent: labels, with the factory's colours and descriptions.
-expect_output "no labels: creates all six" "do label agent:ready
+# Step 4: the seven agent: labels, with the factory's colours and descriptions.
+expect_output "no labels: creates all seven" "do label agent:ready
 do label agent:in-progress
 do label agent:in-review
 do label agent:needs-human
 do label agent:failed
-do label agent:explore" decide '.labels = []'
-expect_output "a repo opted in before explore gets agent:explore" "do label agent:explore" decide '.labels |= .[:5]'
+do label agent:explore
+do label agent:spec" decide '.labels = []'
+expect_output "a repo opted in before explore gets agent:explore" "do label agent:explore" decide '.labels |= .[:5] + .[6:]'
+expect_output "a repo opted in before specs gets agent:spec" "do label agent:spec" decide '.labels |= .[:6]'
+expect_output "agent:spec is created with the factory's colour and description" \
+  '{"name":"agent:spec","color":"006b75","description":"A spec being built whole: decomposed, built on its integration branch, one PR"}' \
+  label_of '.labels = []' agent:spec
 expect_output "a label is created with the factory's colour and description" \
   '{"name":"agent:failed","color":"b60205","description":"The run broke; re-add agent:ready to retry"}' \
   label_of '.labels = []' agent:failed
