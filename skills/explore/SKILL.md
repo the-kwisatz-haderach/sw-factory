@@ -43,6 +43,7 @@ A ticket is an easy call only when every one of these holds, each judged on what
 - **A nameable change.** You can name the change and the acceptance check that proves it, without guessing at what the owner meant.
 - **No ADR-worthy decision.** It needs no decision an ADR would record, and contradicts no ADR in `docs/adr/`.
 - **No unasked changes.** It touches no checks, workflows or public interface the ticket doesn't ask to change.
+- **No business rule.** It changes no rule the business decides: what customers pay (prices, fees, discounts, thresholds), what users may do or receive (limits, quotas, eligibility, permissions), or what they are promised (terms, policy, legal or contractual text). This holds even when the ticket names the exact new value: the bar is about who must decide, not whether the change is clear. Ask the owner to confirm it ("Change X from A to B?"), recommending "yes, as written" when the ticket is exact.
 - **No open question.** Nothing is left for the owner to decide.
 
 Short of any one, and with no close to recommend (below), the recommendation is `decide`: the ticket goes to Needs human with your questions, each with the answer you recommend, so the owner can decide in seconds. When in doubt, it isn't an easy call.
@@ -78,6 +79,7 @@ A give-up (you couldn't read the repo at all) ends the run without the findings 
         "nameableChange": { "met": true, "reason": "Round each line in cartTotal, checked by its unit test." },
         "noAdrDecision": { "met": true, "reason": "No ADR covers rounding." },
         "noUnaskedChanges": { "met": true, "reason": "One internal function; no check, workflow or interface." },
+        "noBusinessRule": { "met": true, "reason": "Fixes arithmetic; what a cart costs by its rules doesn't change." },
         "noOpenQuestions": { "met": true, "reason": "The ticket gives the inputs and the expected total." }
       },
       "duplicateOf": null,
@@ -96,6 +98,7 @@ A give-up (you couldn't read the repo at all) ends the run without the findings 
         "nameableChange": { "met": false, "reason": "The ticket doesn't say which carts qualify." },
         "noAdrDecision": { "met": true, "reason": "No ADR covers discounts." },
         "noUnaskedChanges": { "met": false, "reason": "The checkout API would need a new field." },
+        "noBusinessRule": { "met": false, "reason": "A new discount changes what customers pay: the owner decides." },
         "noOpenQuestions": { "met": false, "reason": "Which carts qualify, and whether the API may change." }
       },
       "duplicateOf": null,
@@ -126,6 +129,7 @@ A give-up (you couldn't read the repo at all) ends the run without the findings 
   - `nameableChange`: names its change and acceptance check without guessing.
   - `noAdrDecision`: needs no ADR-worthy decision and contradicts no ADR.
   - `noUnaskedChanges`: touches no checks, workflows or public interface it doesn't ask for.
+  - `noBusinessRule`: changes no business rule (what customers pay, what users may do or receive, what they are promised), even when the ticket names the exact value.
   - `noOpenQuestions`: leaves no question for the owner.
 - `duplicateOf`: `null`, or the number of another open ticket that asks for the same thing. A suspected duplicate is never an easy call.
 - `touches`: the files or modules the change would touch; empty only if you found none.
