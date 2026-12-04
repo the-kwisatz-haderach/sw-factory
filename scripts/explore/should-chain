@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Usage: should-chain <posting-outcome> <usage-limited> <next-batch>
+# Decides whether a finished explore run dispatches the next one
+# (docs/factory-design.md §8b, §10). <posting-outcome> is the outcome of the
+# step that posts the findings, <usage-limited> `true` or empty/`false`, and
+# <next-batch> the open Exploring tickets left, as `src/explore/main.ts
+# --batch` prints them (`[]` for none). Chains (exit 0) only after a clean
+# run, one that posted its findings and didn't hit the usage limit, and only
+# while a ticket waits in Exploring. Otherwise exits 1, so a failed,
+# cancelled or usage-limited run never chains. Prints the reason either way,
+# for the job summary.
+set -euo pipefail
+outcome="${1:-}" limited="${2:-}" next="${3:-}"
+if [ "$outcome" != success ]; then
+  echo "no: the run did not post its findings ($outcome)"
+  exit 1
+fi
+if [ "$limited" = true ]; then
+  echo "no: the run hit the usage limit"
+  exit 1
+fi
+if ! tickets="$(jq -re 'if type == "array" and all(.[]; type == "number")
+    then map("#\(.)") | join(", ") else error("not a batch") end' <<< "$next" 2> /dev/null)"; then
+  echo "no: the Exploring tickets left could not be read"
+  exit 1
+fi
+if [ -z "$tickets" ]; then
+  echo "no: no \`agent:explore\` ticket remains"
+  exit 1
+fi
+echo "yes: $tickets wait in Exploring"

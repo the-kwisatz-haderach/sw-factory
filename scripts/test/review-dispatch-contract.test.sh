@@ -8,7 +8,9 @@
 # rounds from the owners on its allowlist, standing in for the implementer's,
 # so the two defaults must match. Handback acts on a PR close, which reaches it
 # only if the stub forwards `closed`, and which must not share the review's
-# group, where it would cancel a running review.
+# group, where it would cancel a running review. A dispatch with `task:
+# explore` is explore's, so none of these dispatches sends `task`: with it,
+# the implementer would skip a chain or a rework.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/lib.sh"
@@ -38,6 +40,12 @@ expect_output "the implementer's gate and its concurrency group both take a rewo
   <<< "$implement"
 expect_status "the review job refuses a dispatch with a ticket" 0 \
   grep -qF '&& !github.event.inputs.ticket' <<< "$review"
+chain="$(awk '/^      - name: Chain/ { s = 1; next } s && /^      - name: / { exit } s' <<< "$implement")"
+expect_status "the implementer chains with a dispatch with no inputs" 0 \
+  grep -qE -- '/dispatches" -f ref="\$DEFAULT_BRANCH"; then$' <<< "$chain"
+for dispatcher in backstop rework chain; do
+  expect_status "the $dispatcher dispatch sends no \`task\`" 1 grep -qF 'inputs[task]' <<< "${!dispatcher}"
+done
 for input in ticket pr round; do
   expect_status "the stub template declares the \`$input\` input" 0 \
     grep -qE "^      $input:$" "$stub"

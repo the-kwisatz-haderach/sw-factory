@@ -150,6 +150,14 @@ architecture-scan" \
 expect_output "a scan is scored on its outcome" "outcome done" \
   jq -r 'select(.path == "/api/public/scores") | "\(.body.name) \(.body.value)"' "$tmp/scan.ndjson"
 
+# An explore run batches several tickets: no session, its tickets an attribute.
+jq '.task = "explore" | .ticket = "" | .tickets = "5 6" | .pr = "" | .round = ""' "$tmp/attrs.json" > "$tmp/explore-attrs.json"
+"$payloads" "$tmp/run.json" "$tmp/explore-attrs.json" > "$tmp/explore.ndjson" 2> /dev/null
+expect_output "an explore trace is named for its batch, tagged with the task, in no session, with its tickets" "explore #5 #6
+explore
+5 6" \
+  bash -c "$(declare -f spans span attr); tmp='$tmp'; s=\"\$(spans '$tmp/explore.ndjson' | jq -c 'select(.spanId == \"0000000000000001\")')\"; jq -r .name <<< \"\$s\"; attr langfuse.trace.tags <<< \"\$s\"; attr langfuse.session.id <<< \"\$s\"; attr langfuse.trace.metadata.tickets <<< \"\$s\""
+
 # Cut short: a call with no result, and no result message.
 jq '.[0:3]' "$tmp/run.json" > "$tmp/cut.json"
 "$payloads" "$tmp/cut.json" "$tmp/attrs.json" > "$tmp/cut.ndjson" 2> /dev/null

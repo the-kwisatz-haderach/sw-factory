@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Usage: GH_TOKEN=<token> GH_REPO=<owner/repo> apply <decision.json>
+# Makes the explore task's ticket writes (docs/factory-design.md §8b): the
+# hand-backs and findings `to-apply` decided, or the failure follow-up
+# `after-failure` decided. <decision.json> is either's output,
+# {writes: [{ticket, comment, remove, add}], ...}. Per write, in order, it
+# posts the comment and then moves the label, so a ticket never reaches its
+# new column without its comment, and prints the move. Those scripts decide;
+# this one only writes. Exits 2 on a decision that isn't one, before any
+# write, and 1 at the first write GitHub refuses, leaving the rest unwritten.
+set -euo pipefail
+decision="${1:-}"
+if [ -z "$decision" ] || ! writes="$(jq -ce '
+    .writes | if type == "array" and all(.[]; (.ticket | type) == "number"
+      and (.comment | type) == "string" and (.remove | type) == "string" and (.add | type) == "string")
+    then . else error("not writes") end' "$decision" 2> /dev/null)"; then
+  echo "usage: apply <decision.json>, a JSON object with a list of writes" >&2
+  exit 2
+fi
+
+while IFS= read -r write; do
+  ticket="$(jq -r .ticket <<< "$write")" remove="$(jq -r .remove <<< "$write")" add="$(jq -r .add <<< "$write")"
+  jq -r .comment <<< "$write" | gh issue comment "$ticket" --body-file - > /dev/null
+  gh issue edit "$ticket" --remove-label "$remove" --add-label "$add" > /dev/null
+  echo "Ticket #$ticket: $remove -> $add."
+done < <(jq -c '.[]' <<< "$writes")

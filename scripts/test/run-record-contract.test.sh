@@ -60,10 +60,24 @@ check() {
 check implementer.yml implement implementer
 check review.yml review review
 check architecture-scan.yml scan architecture-scan
+check explore.yml explore explore
 
 # The scan's Outcome line is what its filing step wrote, in a file of its own.
 expect_status "the scan's filing step writes the file run-record reads" 0 \
   grep -qF 'tee "$RUNNER_TEMP/filed.txt"' <<< "$(step "$(job architecture-scan.yml scan)" "File the architecture candidates")"
 expect_status "run-record reads that file" 0 grep -qx 'filed="$temp/filed.txt"' "$run_record"
+# Explore's, what its posting step wrote.
+expect_status "explore's posting step writes the file run-record reads" 0 \
+  grep -qF 'tee "$RUNNER_TEMP/applied.txt"' <<< "$(step "$(job explore.yml explore)" "Post the findings")"
+expect_status "run-record reads that file" 0 grep -qx 'applied="$temp/applied.txt"' "$run_record"
+# And what its hand-back step wrote, so a run that only handed back
+# architecture candidates is recorded too.
+expect_status "explore's hand-back step writes the file run-record reads" 0 \
+  grep -qF 'tee "$RUNNER_TEMP/handed-back.txt"' <<< "$(step "$(job explore.yml explore)" "Hand back architecture candidates")"
+expect_status "run-record reads that file" 0 grep -qx 'handed_back="$temp/handed-back.txt"' "$run_record"
+expect_status "explore traces a run that only handed back candidates" 0 \
+  grep -qF "steps.hand-back.outcome != 'skipped'" <<< "$(step "$(job explore.yml explore)" "Trace the run in Langfuse")"
+expect_status "and writes its job summary" 0 \
+  grep -qF "env.CANDIDATES != ''" <<< "$(step "$(job explore.yml explore)" "Write the job summary")"
 
 finish

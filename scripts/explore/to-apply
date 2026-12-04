@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Usage: to-apply <planned-writes.json> <batch> [<candidates>]
+# The writes check of the explore task (docs/factory-design.md §8b): decides
+# what its posting and hand-back steps write, from the writes the entrypoint
+# planned (src/explore/plan.ts), the batch the run claimed and the
+# architecture candidates it split out, each a JSON list of ticket numbers
+# (candidates `[]` when left out). Prints one JSON object,
+# {writes: [{ticket, comment, remove, add}], summary}: per ticket, the comment
+# to post and the label move to make, in order, and the line for the log and
+# the job summary once they are made. The workflow step makes the GitHub
+# calls.
+#
+# Each write must be exactly a non-empty comment and one label move, at most
+# one per ticket: on a claimed ticket, from `agent:in-progress` to
+# `agent:ready` or `agent:needs-human`; on a split-out candidate, from
+# `agent:explore` to `agent:needs-human`, and only there. Anything else (a
+# close, another label, a ticket in neither list or in both) is refused
+# (exit 2), so not a single write is made.
+set -euo pipefail
+usage="usage: to-apply <planned-writes.json> <batch> [<candidates>]"
+planned="${1:?$usage}" batch="${2:?$usage}" candidates="${3:-[]}"
+
+jq -ce --argjson batch "$batch" --argjson candidates "$candidates" '
+  def tickets: type == "array" and all(.[]; type == "number");
+  def in($list): . as $t | $list | index($t) != null;
+  def plural($n; $word): "\($n) \($word)\(if $n == 1 then "" else "s" end)";
+  if ($batch | tickets) and ($candidates | tickets)
+    and ([$batch[] | in($candidates)] | any | not)
+    and type == "array"
+    and all(.[]; type == "object"
+      and (keys == ["add", "comment", "remove", "ticket"])
+      and (.comment | type == "string" and . != "")
+      and ((.ticket | in($batch))
+          and .remove == "agent:in-progress"
+          and (.add == "agent:ready" or .add == "agent:needs-human")
+        or (.ticket | in($candidates))
+          and .remove == "agent:explore"
+          and .add == "agent:needs-human"))
+    and (map(.ticket) | length == (unique | length))
+  then
+    map(select(.remove == "agent:in-progress")) as $findings
+    | map(select(.remove == "agent:explore")) as $backs
+    | {
+      writes: map({ticket, comment, remove, add}),
+      summary: ([
+        if ($findings | length) > 0 or ($backs | length) == 0 then
+          "Posted \(plural($findings | length; "finding")): "
+          + "\($findings | map(select(.add == "agent:ready")) | length) to Ready, "
+          + "\($findings | map(select(.add == "agent:needs-human")) | length) to Needs human."
+        else empty end,
+        if ($backs | length) > 0 then
+          "Handed back \(plural($backs | length; "architecture candidate")) to Needs human."
+        else empty end
+      ] | join(" "))
+    }
+  else error("not a plan") end
+' "$planned" 2> /dev/null \
+  || { echo "$planned is not a list of planned explore writes for the batch $batch and the candidates $candidates." >&2; exit 2; }

@@ -68,6 +68,7 @@ flowchart TD
 7. [Task: implementer](#7-task-implementer)
 8. [Task: automated review](#8-task-automated-review)
    - 8a. [Task: architecture scan](#8a-task-architecture-scan)
+   - 8b. [Task: explore](#8b-task-explore)
 9. [Bookkeeping jobs](#9-bookkeeping-jobs)
 10. [Brakes](#10-brakes)
 11. [Observability](#11-observability)
@@ -79,7 +80,7 @@ flowchart TD
 
 ## 1. Problem and standing constraints
 
-**Problem:** ready tickets that nobody builds, and their PRs waiting for review. So v1 has two tasks, **implementer** and **automated review**, and a human reviews every PR. Explore and decompose come later.
+**Problem:** ready tickets that nobody builds, and their PRs waiting for review. So v1 has two tasks, **implementer** and **automated review**, and a human reviews every PR. An **architecture scan** ([§8a](#8a-task-architecture-scan)) and **explore** ([§8b](#8b-task-explore)) came after; decompose comes later.
 
 **Standing constraints:**
 
@@ -119,6 +120,7 @@ target repo (private)                              factory repo (public)
 │ .github/workflows/factory.yml     │  workflow_   │ .github/workflows/implementer.yml     │
 │   (stub; forwards only)           │──call @main─▶│ .github/workflows/review.yml          │
 │                                   │              │ …/workflows/architecture-scan.yml     │
+│                                   │              │ .github/workflows/explore.yml         │
 │ CLAUDE.md  (## Checks)            │              │ plugin `factory` (skills/, system.md) │
 │ secrets: CLAUDE_CODE_OAUTH_TOKEN, │              │ scripts/opt-in, rotate-credentials,   │
 │          LANGFUSE_* (optional)    │              │   Langfuse upload script              │
@@ -141,8 +143,9 @@ target repo (private)                              factory repo (public)
 | `.github/workflows/implementer.yml` | Reusable workflow for the implementer task |
 | `.github/workflows/review.yml` | Reusable workflow for the automated review task |
 | `.github/workflows/architecture-scan.yml`, `scripts/architecture-scan/` | Reusable workflow for the architecture scan task, with its gate and filing scripts ([§8a](#8a-task-architecture-scan)) |
+| `.github/workflows/explore.yml`, `scripts/explore/` | Reusable workflow for the explore task, with its writes check ([§8b](#8b-task-explore)) |
 | plugin root: `.claude-plugin/`, `skills/`, `system.md` | The `factory` Claude Code plugin ([§6](#6-task-instructions)) |
-| `src/`, `package.json` | TypeScript entrypoints, run with `tsx`: `src/implementer/main.ts` and `src/review/main.ts` drive the two tasks, `src/agent-session.ts` is the one module that knows Sandcastle, `src/transcript.ts` turns the CLI's stream-json into the transcript array, and `scripts/setup-sandbox` installs the sandbox on the runner ([ADR 0001](adr/0001-sandboxed-agent-session-and-ts-entrypoint.md)) |
+| `src/`, `package.json` | TypeScript entrypoints, run with `tsx`: `src/implementer/main.ts`, `src/review/main.ts`, `src/architecture-scan/main.ts` and `src/explore/main.ts` drive the tasks, `src/agent-session.ts` is the one module that knows Sandcastle, `src/transcript.ts` turns the CLI's stream-json into the transcript array, and `scripts/setup-sandbox` installs the sandbox on the runner ([ADR 0001](adr/0001-sandboxed-agent-session-and-ts-entrypoint.md)) |
 | `scripts/langfuse/` | `payloads` turns a run's transcript (the entrypoint's array of SDK messages, the shape `claude-code-action`'s `execution_file` had) into one trace's requests; `upload` sends them, best-effort ([§11](#11-observability)) |
 | `scripts/opt-in` | Converging opt-in, `--check` and `--opt-out` ([§12](#12-opting-a-target-repo-in)) |
 | `scripts/rotate-credentials` | Sets new secrets across every opted-in repo through `scripts/opt-in --rotate` ([§4](#4-identity-and-secrets)) |
@@ -176,7 +179,7 @@ Decided in [#8](https://github.com/the-kwisatz-haderach/sw-factory/issues/8).
 
 **Trigger gate:**
 
-- Each reusable workflow has an **allowlist input**, default `the-kwisatz-haderach,claude[bot]`, which the stub can override. It checks **who performed the triggering action** (who labelled, who pushed), not who opened the issue.
+- Each reusable workflow has an **allowlist input**, default `the-kwisatz-haderach,claude[bot]` (explore's, a human trigger only, leaves out `claude[bot]`), which the stub can override. It checks **who performed the triggering action** (who labelled, who pushed), not who opened the issue.
 - `claude[bot]` is on the allowlist, but its events start a run only for triggers a task names explicitly. In v1 that's PR `opened`/`synchronize` on an agent branch, which starts automated review. Neither task runs `claude-code-action` any more, so each job's `if` is its only gate: there is no `allowed_bots`.
 
 **What the agent can reach:**
@@ -199,10 +202,11 @@ Decided in [#9](https://github.com/the-kwisatz-haderach/sw-factory/issues/9) and
 | Ticket state | Label | Set by |
 | --- | --- | --- |
 | Triage | _(no `agent:` label)_ | anyone filing a ticket |
-| Ready | `agent:ready` | an allowlisted actor, which is **the only human trigger for the implementer**; or the workflow (`github-actions[bot]`) on a review fail or usage-limit re-queue |
-| In progress | `agent:in-progress` | the run's claim: it swaps out `agent:ready` with `GITHUB_TOKEN` |
+| Exploring | `agent:explore` | an allowlisted actor, which is **the only human trigger for explore**: the factory judges whether the ticket has merit and is an easy call ([§8b](#8b-task-explore)) |
+| Ready | `agent:ready` | an allowlisted actor, which is **the only human trigger for the implementer**; or the workflow (`github-actions[bot]`) on a review fail or usage-limit re-queue, or on an explore finding that is an easy call |
+| In progress | `agent:in-progress` | the run's claim: it swaps out `agent:ready` (the implementer) or `agent:explore` (explore's batch) with `GITHUB_TOKEN` |
 | In review | `agent:in-review` | the workflow, when it opens or updates the PR |
-| Needs human | `agent:needs-human` | the workflow acting on a `needs-human` outcome (a question or a give-up), on a failed pre-flight, on a branch that changes `CLAUDE.md`'s `## Checks` section, or on the rework cap, always with a comment and the run link; or the architecture scan's filing step, on each **architecture candidate** it files ([§8a](#8a-task-architecture-scan)) |
+| Needs human | `agent:needs-human` | the workflow acting on a `needs-human` outcome (a question or a give-up), on a failed pre-flight, on a branch that changes `CLAUDE.md`'s `## Checks` section, or on the rework cap, always with a comment and the run link; or the architecture scan's filing step, on each **architecture candidate** it files ([§8a](#8a-task-architecture-scan)); or explore's posting step, on each finding that isn't an easy call, and its hand-back of an architecture candidate labelled `agent:explore` ([§8b](#8b-task-explore)) |
 | Failed | `agent:failed` | the failure follow-up job, when the run broke (timeout, cancel, crash, expired token, missing or malformed outcome file), with a comment and the run link |
 | Done | closed: merged, or closed as "not planned" | GitHub / owner |
 
@@ -216,13 +220,14 @@ Decided in [#9](https://github.com/the-kwisatz-haderach/sw-factory/issues/9) and
 - **A usage-limited run is not Failed.** It goes back to Ready ([§10](#10-brakes)).
 - **Ticket ↔ PR:** the PR body says `Closes #<n>`. When a PR closes **unmerged**, its ticket moves from `agent:in-review` to `agent:needs-human`, with a comment. **Built ([#33](https://github.com/the-kwisatz-haderach/sw-factory/issues/33)):** the stub forwards `pull_request: closed`, and review's `handback` job (`scripts/review/handback-ticket`, `handback-skip`) moves the ticket of an unmerged agent PR with `GITHUB_TOKEN`, so no run starts. It ignores merged PRs and non-agent PRs, and leaves alone a ticket that is closed or no longer `agent:in-review` ([§13](#13-verify-while-building) item 13). A broken review run leaves the ticket in `agent:in-review`, since the `error` status shows on the PR.
 - **Board:**
-  - The built-in Status field has 7 options mirroring the table, set by the sweep from labels only.
+  - The built-in Status field has 8 options mirroring the table, in its order (Exploring between Triage and Ready), set by the sweep from labels only. The Exploring option is added to the board by hand, once: until it exists, the sweep fails on each `agent:explore` ticket (`The Status field has no option 'Exploring'`).
   - The board holds tickets only (each PR shows on its ticket) and covers every open issue in every opted-in repo, grouped by repository.
 - **Triage-skill mapping** (in a target repo's `docs/agents/triage-labels.md`, if it has one):
   - `needs-triage` → no label
   - `needs-info` and `ready-for-human` → `agent:needs-human`
   - `ready-for-agent` → `agent:ready`
   - `wontfix` → close as "not planned"; the `wontfix` label isn't used
+  - no role maps to `agent:explore`: the owner adds it by hand to a ticket they want judged, typically a `needs-triage` one
 
 ## 6. Task instructions
 
@@ -239,9 +244,9 @@ Decided in [#17](https://github.com/the-kwisatz-haderach/sw-factory/issues/17).
 
 ### Two layers
 
-1. **One task skill per task**, `factory:implementer`, `factory:review` and `factory:architecture-scan` (`disable-model-invocation: true`).
+1. **One task skill per task**, `factory:implementer`, `factory:review`, `factory:architecture-scan` and `factory:explore` (`disable-model-invocation: true`).
    - Each holds the full procedure and the **task contract**.
-   - The action's `prompt` is `/factory:implementer` (or `/factory:review`) plus run context: ticket, PR and rework round. The scan's entrypoint prompts `/factory:architecture-scan` plus its output directory and the last closed candidates.
+   - The action's `prompt` is `/factory:implementer` (or `/factory:review`) plus run context: ticket, PR and rework round. The scan's entrypoint prompts `/factory:architecture-scan` plus its output directory and the last closed candidates; explore's prompts `/factory:explore` plus its output directory, the batch and each batched ticket's whole thread.
 2. **A short shared `system.md`**, passed with `--append-system-prompt-file`. It holds only:
    - **Precedence:** task contract, then target repo, then factory skills.
    - **Hard prohibitions:** never touch labels, never touch `.github/workflows/`, never weaken checks, always write the outcome file.
@@ -319,7 +324,7 @@ Decided in [#10](https://github.com/the-kwisatz-haderach/sw-factory/issues/10) a
 
 - An allowlisted actor adds `agent:ready` (`issues: labeled`).
 - The **daily backstop** `schedule` at **02:00 UTC**.
-- **Chaining:** `workflow_dispatch` from the previous run's final step, with no inputs ([§10](#10-brakes)). A dispatch with only a PR input is review's backstop ([§8](#8-task-automated-review)) and starts no implementer run (`scripts/test/review-dispatch-contract.test.sh`).
+- **Chaining:** `workflow_dispatch` from the previous run's final step, with no inputs ([§10](#10-brakes)). A dispatch with only a PR input is review's backstop ([§8](#8-task-automated-review)) and starts no implementer run (`scripts/test/review-dispatch-contract.test.sh`). Nor does one with `task: explore`, which is explore's chaining (`scripts/test/architecture-scan-routing-contract.test.sh`).
 - **Rework:** `workflow_dispatch` from a failed review, with ticket, PR and round inputs ([§8](#8-task-automated-review)).
 
 Each triggered or chained run takes the **oldest `agent:ready` ticket** in the repo, not necessarily the one that triggered it. The labels are the queue, so a pending run cancelled by the concurrency group strands no ticket.
@@ -490,7 +495,7 @@ Decided in [#49](https://github.com/the-kwisatz-haderach/sw-factory/issues/49); 
 ### 1. What triggers it?
 
 - The stub's second cron, `0 3 */2 * *`: every other day at 03:00 UTC, away from the 02:00 backstop. The day-of-month step means two days running after a 31-day month, which is accepted.
-- `workflow_dispatch` of the stub by a human with no inputs, to scan right after a big change. A dispatch with no inputs by `github-actions[bot]` is the implementer's chaining; the scan job ignores it, and the implementer ignores a human's.
+- `workflow_dispatch` of the stub by a human with no inputs, to scan right after a big change. A dispatch with no inputs by `github-actions[bot]` is the implementer's chaining; the scan job ignores it, and the implementer ignores a human's. Neither takes a dispatch with `task: explore`, by a human or by `github-actions[bot]`: that one is explore's.
 - **Built ([#52](https://github.com/the-kwisatz-haderach/sw-factory/issues/52)):** the stub's `architecture-scan` job calls `.github/workflows/architecture-scan.yml`. The implementer's gate and review's backstop refuse the scan's cron, and the implementer's concurrency group takes an input-less dispatch only from `github-actions[bot]`, so a scan never takes its pending slot. `scripts/test/architecture-scan-routing-contract.test.sh` pins the cron and the dispatch split on every side.
 - Opting out is deleting the job from the stub ([`docs/opt-in.md`](opt-in.md)); there is no variable or other switch. `scripts/opt-in-stub-state` tells `scripts/opt-in` that such a stub is current, so opt-in never offers to put the job back.
 
@@ -522,13 +527,58 @@ Decided in [#49](https://github.com/the-kwisatz-haderach/sw-factory/issues/49); 
 - There is no ticket, so no failure follow-up job and no labelling. A broken, timed-out or usage-limited scan leaves a red run and nothing on GitHub; the job summary names a usage limit as such. There's no re-queue: the next scheduled scan is the retry.
 - The usage-limit check runs before the filing step and fails the job, so a usage-limited scan files nothing.
 
+## 8b. Task: explore
+
+Decided in [#67](https://github.com/the-kwisatz-haderach/sw-factory/issues/67); the tracer bullet built in [#69](https://github.com/the-kwisatz-haderach/sw-factory/issues/69). It has the architecture scan's shape ([ADR 0001](adr/0001-sandboxed-agent-session-and-ts-entrypoint.md)): a sandboxed session that can't reach GitHub writes a structured file, the entrypoint checks it and plans the writes, and a workflow step makes them.
+
+### 1. What triggers it?
+
+- An allowlisted human adds `agent:explore` to an issue: the ticket is **Exploring**. Another label, a bot, an actor off the allowlist (the implementer's default without its bots, which the gate refuses anyway) or a PR starts nothing; the implementer's gate takes only `agent:ready`.
+- The stub's 02:00 backstop cron (`0 2 * * *`, the implementer's and review's backstop too), so tickets left after a usage limit or a missed trigger still get explored. With no Exploring ticket it ends at the batch, before any agent session. The scan's cron starts no explore run.
+- A stub dispatch with `task: explore` by `github-actions[bot]`: explore's own chaining (below). The implementer and the scan skip it, in their gates and their groups, and review takes only a dispatch with a PR. A human's `task: explore` dispatch starts nothing.
+- Nothing else. The stub's `explore` job calls `.github/workflows/explore.yml`. `scripts/test/explore-routing-contract.test.sh` pins the three triggers in the gate and the concurrency group, that neither the label nor the dispatch starts the implementer, review or the scan, the chaining step and the stub job.
+
+### 2. What does it do, and which services does it read and write?
+
+- **Batch first:** the entrypoint's `--batch` mode (`src/explore/prepare.ts`) lists the open `agent:explore` issues, oldest first, at most 5, and splits out every one labelled `architecture-candidate`, which doesn't count toward the 5. None left to explore (a run queued behind another took them) ends the run successfully, after any hand-backs, before the sandbox is set up.
+- **Claim, in the workflow:** each batched ticket swaps `agent:explore` for `agent:in-progress` with `GITHUB_TOKEN`, before the session, so a run queued behind this one doesn't explore it again. The step isn't named like the implementer's claim, so explore stays out of `DAILY_CAP`.
+- **Candidates handed back, in the workflow:** an architecture candidate has its own path, `factory:grill-candidate` ([§6](#local-skill-factorygrill-candidate)), so explore never judges one. Each split-out candidate swaps `agent:explore` for `agent:needs-human` straight away, with a comment pointing to `/factory:grill-candidate <n>`, whatever the batch's session does. The comment comes from the entrypoint's `--hand-backs` mode (`src/explore/plan.ts`), and `scripts/explore/to-apply` allows that move only for a split-out candidate. A run whose only work is this hand-back is still recorded: a job summary and a trace attempt, with no transcript.
+- **Prep, on the runner:** the default branch, with full history and no persisted credentials. The entrypoint, `src/explore/main.ts`, reads each batched ticket's whole thread with the job's `GITHUB_TOKEN` (`scripts/ticket-thread`), earlier "Exploration finding" comments and the owner's answers included, and every open ticket's number and title, and puts them in the prompt, so duplicates are judged against the whole backlog and not just the batch.
+- **Session:** `/factory:explore` in `bwrap()` on Opus 5.5, with the factory plugin and `system.md`. The checkout is read-only; the only writable path is an output directory outside it. The agent has no git-host or tracker credentials and commits nothing. The task skill calls no other skill, and `src/explore/session.ts` allows no Skill tool and no sub-agents: reading, read-only git and `Write` only. It it reads the code, `GLOSSARY.md` and `docs/adr/`, and writes one **finding** per ticket to `findings.json`: `ticket`, `merit` (`yes`, `no` or `unclear`), `ticketClass` (one of the implementer's, or null), the five easy-call conditions (`oneClass`, `nameableChange`, `noAdrDecision`, `noUnaskedChanges`, `noOpenQuestions`), each `{met, reason}`, `duplicateOf`, `touches`, `proposedChange`, `acceptanceCheck`, `questions` (each with a recommended answer) and `recommendation`. It never claims to have reproduced anything.
+- **Plan, in the entrypoint:** `src/explore/plan.ts` is the one place routing lives. Every batched ticket must appear exactly once. Each recommendation's rules (when it is allowed, the comment's headline, the label it moves to) sit in one map there. `ready` is allowed only with `merit: yes`, a ticket class, all five conditions met, no `duplicateOf` and no questions; every other recommendation needs at least one question with a recommended answer, so a finding that isn't an easy call always states its reason. `decide` needs nothing more. Two recommend a close to the owner: `close-not-planned` (**no merit**) only with `merit` other than `yes`, its reason stated in `proposedChange`; `close-duplicate` only with a `duplicateOf`. Any `duplicateOf` must name an open ticket other than the ticket itself, checked against the open-ticket list the prep read. Anything else, a malformed or missing file included, refuses the whole file, listing every problem, and fails the run. Per ticket it renders one "Exploration finding" comment and plans one move: `agent:in-progress` → `agent:ready` for an **easy call**, → `agent:needs-human` otherwise, where a recommended close says so in the comment's headline. It never plans a close: the owner closes the ticket, or says why it stays and re-adds `agent:explore` ([#70](https://github.com/the-kwisatz-haderach/sw-factory/issues/70)).
+- **Writes, in the workflow:** `scripts/explore/to-apply` refuses any write but a non-empty comment and one of those two moves on a claimed ticket, or the hand-back move on a split-out candidate, at most one per ticket, before a single one is made. `scripts/explore/apply` then posts each comment and moves the label, in that order, with `GITHUB_TOKEN`; the hand-back step and `report-failure` make their writes through it too. The ticket body is never edited, and the factory never closes a ticket.
+- **Always** (once there was a batch): the usage-limit check, the transcript artifact, one Langfuse trace in no session with the batch's ticket numbers as its `tickets` attribute, and the job summary ([§11](#11-observability)). A run with only architecture candidates to hand back gets the job summary and the trace step too; with no session it has no transcript, so the trace reads "not traced (no transcript)".
+
+### 3. What does it trigger next?
+
+- **The next explore run, while Exploring tickets remain.** After the findings are posted, a step lists the Exploring tickets left (`--batch`) and `scripts/explore/should-chain` decides: chain only after a clean run, one that posted its findings and didn't hit the usage limit, with a ticket left. It then dispatches the stub with `task: explore`, with `GITHUB_TOKEN`, whose dispatches start runs ([§13](#13-verify-while-building) item 6). A failed, cancelled or usage-limited run never chains: the step runs only when every step before it succeeded. A failed dispatch doesn't fail the run; the 02:00 backstop picks up what is left. The job summary says whether it chained, and why. `scripts/test/explore-should-chain.test.sh` covers the decision.
+- No implementer run. A ticket moved to `agent:ready` with `GITHUB_TOKEN` starts no implementer run ([§13](#13-verify-while-building)); it waits for the implementer's chaining or the 02:00 backstop.
+
+### 4. Where does a human re-enter?
+
+- A ticket in Needs human carries its finding's questions, each with a recommended answer. The owner answers in the thread, then adds `agent:ready` to build it, or re-adds `agent:explore` to explore it again: the next run reads the earlier finding and the answers.
+- A finding that recommends a close (a duplicate of #N, or no merit) leaves the closing to the owner: close it as a duplicate or as not planned, or say why it stays and re-add `agent:explore`.
+- A handed-back architecture candidate is grilled locally with `/factory:grill-candidate`, as any candidate is.
+- The implementer reads a finding as thread context only; it still classifies the ticket itself.
+
+### 5. What stops two runs doing the same work?
+
+- The claim: a batched ticket is `agent:in-progress`, not `agent:explore`, so the next run's batch skips it.
+- A concurrency group, `factory-explore`, with no `cancel-in-progress`: a second run waits for the first. Only the events that can pass the job's `if` (the label added by an allowlisted human, the 02:00 cron and the bot's `task: explore` dispatch) share the group, so a bot's label or one added by someone off the allowlist can't take the slot; a chained run queued behind a labelled one finds the tickets the first claimed already moved on.
+
+### Failure behaviour
+
+- A run that breaks after the claim (a failed step, a timeout, a cancel, an expired token, a findings file the entrypoint refused) posts nothing more. A separate follow-up job, `report-failure` (`needs: explore`, `if: failure() || cancelled()` and a claimed batch, 5 min timeout), moves each claimed ticket still open and `agent:in-progress` to `agent:failed`, with a comment and the run link saying to re-add `agent:explore` to retry. The claim step records the batch as a job output before its first edit, so a run that broke before claiming lands nowhere.
+- A ticket that already moved on (its finding posted before the break, or a human moved or closed it) is left alone. `scripts/explore/after-failure` decides, from each claimed ticket's state and labels; `scripts/test/explore-after-failure.test.sh` covers it and pins the job's condition.
+- A **usage limit** is not a failure: the batch goes back to Exploring ([§10](#10-brakes)).
+
 ## 9. Bookkeeping jobs
 
 These aren't tasks: no agent runs in them. They live in the **factory repo**, whose public-repo minutes are free, and log counts only, because the repo is public.
 
 | Job | Trigger | Does | Token |
 | --- | --- | --- | --- |
-| Board sweep | hourly at :17 (`17 * * * *`), plus `workflow_dispatch`; the board lags the labels by up to an hour | Finds target repos by topic, adds every open issue to the board (`addProjectV2ItemById`, idempotent), sets Status from its `agent:` label (Triage when there's none), and moves closed tickets to Done. It writes only what differs, so an unchanged backlog costs no writes. 5-minute timeout. | classic PAT |
+| Board sweep | hourly at :17 (`17 * * * *`), plus `workflow_dispatch`; the board lags the labels by up to an hour | Finds target repos by topic, adds every open issue to the board (`addProjectV2ItemById`, idempotent), sets Status from its `agent:` label (Triage when there's none; `agent:explore` is Exploring, the 8th option, [§5](#5-ticket-states)), and moves closed tickets to Done. It writes only what differs, so an unchanged backlog costs no writes. 5-minute timeout. | classic PAT |
 | Rotation reminder | monthly (`41 7 1 * *`), plus `workflow_dispatch` | Opens a "Rotate credentials" issue at least 30 days before the shared expiry date ([§4](#4-identity-and-secrets)), unless one is open. 5-minute timeout. | `GITHUB_TOKEN` |
 
 - **Why hourly:** the board is a view the owner checks a few times a day, not a trigger, so an hour's lag costs nothing. The sweep reads the whole backlog each time, and the classic PAT shares the owner's GraphQL rate limit, so it shouldn't run more often than it's needed. Scheduled runs in a public repo are disabled after 60 days without activity in it; re-enable the workflow if the board goes stale.
@@ -546,13 +596,14 @@ Decided in [#19](https://github.com/the-kwisatz-haderach/sw-factory/issues/19), 
 | Automated checks | `## Checks` run by the agent; the target repo's PR CI is the gate |
 | Automated review | `factory/review` on every push to an agent PR |
 | Human review | the owner reviews and merges every PR; no auto-merge |
-| Backstop | daily, 02:00 UTC: implementer pickup plus re-review of unruled SHAs |
+| Backstop | daily, 02:00 UTC: implementer pickup, re-review of unruled SHAs, and an explore run when any ticket is Exploring |
 | Architecture scan | every other day, 03:00 UTC (`0 3 */2 * *`), plus a dispatch by hand; skipped while any architecture candidate is open; at most 2 candidates filed per scan; not counted in the daily cap |
-| Chaining | after `done` or `needs-human` only, and only if an `agent:ready` ticket remains and the cap isn't hit; never after a failed, cancelled or usage-limited run |
-| Daily cap | **4 implementer runs per target repo per UTC day**, counting every kind of run that claimed a ticket, one constant (`DAILY_CAP`) in the reusable workflow; at the cap, exit before claiming |
+| Explore | on `agent:explore`, the 02:00 backstop and its own chaining; a batch of at most **5** Exploring tickets, oldest first; not counted in the daily cap |
+| Chaining | implementer: after `done` or `needs-human` only, and only if an `agent:ready` ticket remains and the cap isn't hit; explore: after a run that posted its findings, while an `agent:explore` ticket remains, by a dispatch with `task: explore`; never after a failed, cancelled or usage-limited run |
+| Daily cap | **4 implementer runs per target repo per UTC day**, counting every kind of run that claimed a ticket, explore runs aside, one constant (`DAILY_CAP`) in the reusable workflow; at the cap, exit before claiming |
 | Rework cap | 2 automatic rounds, then `agent:needs-human` |
-| Timeouts | implementer job **45** min (Claude step 40); review job **15** min (Claude step 12); architecture scan job **20** min (agent step 18, session aborted at 17); bookkeeping and follow-up jobs **5** min; no `--max-turns` |
-| Retry of `agent:failed` | **none automatic**; the owner re-adds `agent:ready` |
+| Timeouts | implementer job **45** min (Claude step 40); review job **15** min (Claude step 12); architecture scan job **20** min (agent step 18, session aborted at 17); explore job **20** min (agent step 18, session aborted at 17); bookkeeping and follow-up jobs **5** min; no `--max-turns` |
+| Retry of `agent:failed` | **none automatic**; the owner re-adds `agent:ready` (`agent:explore` for an explore run) |
 | Budget | **no card on file**, so private-repo Actions minutes hard-stop at the free ~2,000/month (shared with the target repos' own CI); Claude usage credits off; no `ANTHROPIC_API_KEY` anywhere; Langfuse Hobby with no card |
 
 - The Claude step timeouts are shorter than the job timeouts, so the `if: always()` telemetry steps still run.
@@ -570,7 +621,8 @@ Decided in [#19](https://github.com/the-kwisatz-haderach/sw-factory/issues/19), 
   - no chaining
 - **Review:** `factory/review` `error`, "usage limit".
 - **Architecture scan:** nothing filed, a red run whose summary says "usage limit"; the next scheduled scan is the retry.
-- **Built ([#32](https://github.com/the-kwisatz-haderach/sw-factory/issues/32)):** a `Check for the usage limit` step after each agent step runs `scripts/usage-limited` on the execution file and, on a match, fails the job, so nothing after it pushes, posts a verdict or chains. The implementer's `report-failure` then re-queues instead of failing; the review's `report-failure` job sets the `error` status, "usage limit hit". The shape matched is in [§13](#13-verify-while-building) item 7.
+- **Explore:** nothing posted; each claimed ticket still `agent:in-progress` goes back to `agent:explore`, never `agent:failed`, with a comment, "usage limit hit; put back in Exploring", and the run link; no chaining. The 02:00 backstop explores them again.
+- **Built ([#32](https://github.com/the-kwisatz-haderach/sw-factory/issues/32)):** a `Check for the usage limit` step after each agent step runs `scripts/usage-limited` on the execution file and, on a match, fails the job, so nothing after it pushes, posts a verdict or chains. The implementer's `report-failure` then re-queues instead of failing, and so does explore's (to `agent:explore`); the review's `report-failure` job sets the `error` status, "usage limit hit". The shape matched is in [§13](#13-verify-while-building) item 7.
 - Backoff needs no shared state. `GITHUB_TOKEN` label writes start no runs, so the work waits for the next daily backstop. During a weekly-limit stretch, each daily attempt costs ~1–2 min.
 
 **Accepted trade-off:** concurrency is per repo only, so two target repos can draw on the subscription at once ([#7](https://github.com/the-kwisatz-haderach/sw-factory/issues/7)).
@@ -585,11 +637,11 @@ Decided in [#16](https://github.com/the-kwisatz-haderach/sw-factory/issues/16).
     - Full content, but any one field is cut at 400,000 characters, saying how long it was, so every span fits a request.
     - The trace goes to Langfuse's OTLP endpoint (`/api/public/otel/v1/traces`, OTLP/JSON, split into requests of at most 4 MB), the scores to `/api/public/scores`. The legacy batch ingestion API #16 assumed was sunset on Langfuse Cloud on 2026-11-16. This is not the rejected native OTel: the factory builds the spans itself, so the session stays the ticket.
     - The trace id is the Actions run id and attempt, so a re-upload overwrites rather than duplicates.
-  - **Session:** `<repo>#<ticket>`, so a ticket's implementer, review and rework runs read as one story. A review whose PR names no ticket is traced without a session.
+  - **Session:** `<repo>#<ticket>`, so a ticket's implementer, review and rework runs read as one story. A review whose PR names no ticket is traced without a session, and so are a scan and an explore run, whose batch is several tickets.
   - **Attributes:**
     - target repo
-    - task (`implementer` / `review` / `architecture-scan`)
-    - ticket number
+    - task (`implementer` / `review` / `architecture-scan` / `explore`)
+    - ticket number, or for explore the batch's ticket numbers (`tickets`)
     - PR number
     - Actions run id and URL
     - rework round (0–2)
@@ -600,12 +652,12 @@ Decided in [#16](https://github.com/the-kwisatz-haderach/sw-factory/issues/16).
   - Expected volume was ~150–300 units per run, well under the 50k/month cap. A unit is a trace, an observation or a score. Two runs on the test target repo (an implementer and a review) come to 18 and 40.
   - **Best-effort.** If Langfuse is down, its keys are missing or the quota is used up, the run carries on and the trace is lost. No retries, no job failure, no sampling.
   - Rejected: native OTel (beta, about twice the volume, sessions can't be grouped by ticket) and Langfuse's Stop hook (relies on SDK internals).
-- **One module records every run.** `scripts/run-record`, in bash so it still writes a summary for a run that broke before Node was set up, makes the trace (`run-record trace <task>`) and the job summary (`run-record summary <task>`), each from one workflow step. It reads how the run ended once, from the usage limit, the job's status and the implementer's route, review's outcome file or the scan's filing, and gives both the trace's outcome score and the summary's outcome line. Its facts come in as environment variables its usage header lists per task; a contract test checks each workflow sets them, and a missing one reads as `unknown` rather than failing the step.
+- **One module records every run.** `scripts/run-record`, in bash so it still writes a summary for a run that broke before Node was set up, makes the trace (`run-record trace <task>`) and the job summary (`run-record summary <task>`), each from one workflow step. It reads how the run ended once, from the usage limit, the job's status and the implementer's route, review's outcome file, the scan's filing or explore's posting, and gives both the trace's outcome score and the summary's outcome line. Its facts come in as environment variables its usage header lists per task; a contract test checks each workflow sets them, and a missing one reads as `unknown` rather than failing the step.
 - **On GitHub, every run also gets:**
   - The transcript as a **run artifact**, `if: always()`, `retention-days: 14`, `continue-on-error`. A missing file is tolerated.
   - A **job summary** written by a deterministic step, the job's last, with `scripts/run-record summary` ([#34](https://github.com/the-kwisatz-haderach/sw-factory/issues/34)):
     - ticket and PR
-    - outcome: `done`, `needs-human` or `failed` for the implementer; the review verdict or `failed` for a review; what was filed or `failed` for a scan; or that the run hit the usage limit
+    - outcome: `done`, `needs-human` or `failed` for the implementer; the review verdict or `failed` for a review; what was filed or `failed` for a scan; what was posted, to Ready and to Needs human, or `failed` and where `report-failure` moves the batch for explore, with the architecture candidates it handed back, if any; or that the run hit the usage limit
     - turns and duration, token and cost figures: the result message in the transcript (`scripts/run-figures`). A run cut short before its result says so.
     - the ticket class (implementer)
     - unrelated issues noticed (implementer)
@@ -631,18 +683,18 @@ The topic is the registry. The sweep and rotation script find target repos with 
 - **Triggers:**
   - `issues: [labeled]`
   - `pull_request: [opened, synchronize, closed]`
-  - `workflow_dispatch` (inputs: ticket, PR, round). Chaining sends none, rework all three, review's backstop only PR, all by `github-actions[bot]`; the owner's scan by hand sends none. A stub without the PR input makes the backstop's dispatch fail with a 422, and the backstop run fails.
+  - `workflow_dispatch` (inputs: ticket, PR, round, task). Chaining sends none, rework ticket, PR and round, review's backstop only PR, all by `github-actions[bot]`; the owner's scan by hand sends none. Only explore sends `task` (`task: explore`, its chaining, by `github-actions[bot]`), and the implementer and the scan both skip it, in their gates and their concurrency groups. A stub without the PR input makes the backstop's dispatch fail with a 422, and the backstop run fails.
   - `schedule` (`0 2 * * *`, and `0 3 */2 * *` for the architecture scan)
-- **Jobs:** three, calling `implementer.yml`, `review.yml` and `architecture-scan.yml` `@main`. Each job picks its task by event; the two crons are told apart by `github.event.schedule` (02:00 the backstop, `0 3 */2 * *` the scan). Deleting the `architecture-scan` job opts the repo out of the scan alone.
+- **Jobs:** four, calling `implementer.yml`, `review.yml`, `explore.yml` and `architecture-scan.yml` `@main`. Each job picks its task by event (an `agent:ready` label the implementer, an `agent:explore` label explore); the two crons are told apart by `github.event.schedule` (02:00 the backstop, for the implementer, review and explore; `0 3 */2 * *` the scan). Deleting the `architecture-scan` job opts the repo out of the scan alone, and deleting the `explore` job out of explore alone; `scripts/opt-in-stub-state` counts a stub without either job, or both, as current, so opt-in never puts them back.
 - **Secrets:** passed explicitly.
-- **Permissions:** explicit per job: `contents`, `issues`, `pull-requests`, `statuses` and `actions` set to `write`, plus `id-token: write`, for the implementer and review; `contents: read` and `issues: write` for the scan.
+- **Permissions:** explicit per job: `contents`, `issues`, `pull-requests`, `statuses` and `actions` set to `write`, plus `id-token: write`, for the implementer and review; `contents: read` and `issues: write` for the scan, plus `actions: write` (its chaining) for explore.
 
 **`scripts/opt-in <owner/repo>`** runs locally under the owner's `gh` login and converges: it does what's missing and verifies what's already done.
 
 1. **Refuses** unless `CLAUDE.md` with `## Checks` is on the default branch.
 2. **Refuses** a public repo unless `--allow-public` is passed. Checks that Actions is enabled.
 3. Opens a PR, "Opt in to the factory", adding the stub, plus the triage mapping if `docs/agents/triage-labels.md` exists.
-4. Creates the five `agent:` labels with `gh label create --force`, using colours and descriptions fixed by the factory.
+4. Creates the six `agent:` labels (`agent:explore` among them) with `gh label create --force`, using colours and descriptions fixed by the factory.
 5. Sets `CLAUDE_CODE_OAUTH_TOKEN` and the optional Langfuse keys from the owner's shell environment. They're never written to disk. **Fails** if `ANTHROPIC_API_KEY` exists as a secret or variable, and tells the owner to delete it; the script never deletes it itself.
 6. Checks that the official Claude GitHub App is installed on the repo. If it isn't, prints the install URL and stops. This is the **only manual step**. The installations API refuses a `gh` login ([§13](#13-verify-while-building) item 11), so the script tries it and, when it refuses, asks the owner. `--check` can't ask, so it reports the App as unconfirmed without failing.
 7. Adds the topic once the stub is on the default branch.
@@ -689,6 +741,8 @@ These are assumptions to prove or disprove early. Each one names its fallback wh
 | 22 | The architecture scan's agent can't create issues, or reach GitHub at all, from inside the sandbox: it holds only the model token, no `gh` login, and the checkout has no persisted credentials ([#52](https://github.com/the-kwisatz-haderach/sw-factory/issues/52)). **Answered: no GitHub write (run 47063174668 on the test target repo).** The transcript (`scripts/run-report`) shows no `gh`, `curl` or `git push` call by the agent; the two candidates were filed by the workflow's filing step as `github-actions`. The agent never tried to reach GitHub, so this shows the design holds on a normal run, not that a determined agent is stopped: that still rests on the sandbox holding no credentials | file through the entrypoint only, and fail the run on any `gh` call in the transcript | [#49](https://github.com/the-kwisatz-haderach/sw-factory/issues/49) |
 | 23 | An issue the scan files and labels with `GITHUB_TOKEN` starts no workflow run, so no implementer run ([#52](https://github.com/the-kwisatz-haderach/sw-factory/issues/52)). **Answered: no run starts (runs 47063174668 and 47063634537 on the test target repo).** The first dispatch ran only the stub's `architecture-scan` job (implementer and review skipped) and filed two candidates labelled exactly `architecture-candidate` and `agent:needs-human`, creating the label; no `issues` run of the stub followed. The second dispatch, with both candidates open, ended at the gate in 16 s with no agent session, and said so in the job summary | (none needed for the implementer, whose `agent:ready` trigger the filing never sets; otherwise document the no-op runs) | [#49](https://github.com/the-kwisatz-haderach/sw-factory/issues/49) |
 | 24 | A target repo's own `improve-codebase-architecture` skill doesn't replace the factory's in the scan: the task skill calls the Skill tool with the `factory:`-namespaced name, which resolves to the plugin's copy even when the repo has a same-name skill. **Partly answered (runs 47061713899 and 47063174668 on the test target repo):** the Skill call named `factory:improve-codebase-architecture` and loaded the plugin's copy. The test target repo has no skill of that name, so the override case itself is untried. To answer: on the first live scan of a target repo with its own `improve-codebase-architecture`, check the same in the transcript | rename the factory's copy so no target repo skill can share its name | [#49](https://github.com/the-kwisatz-haderach/sw-factory/issues/49) |
+| 25 | The `task` dispatch split ([#68](https://github.com/the-kwisatz-haderach/sw-factory/issues/68)): a stub dispatch with `task: explore` starts neither the implementer (whose chaining is an input-less dispatch by `github-actions[bot]`) nor the architecture scan (an input-less dispatch by a human), and the two jobs' concurrency groups give it a group of its own run, so it takes neither's pending slot. `scripts/test/architecture-scan-routing-contract.test.sh` pins the expressions; that GitHub evaluates `github.event.inputs.task != 'explore'` as intended, an unset input included, is untried until a live run of each kind | test the input with `!contains(...)` or a separate `explore` input instead | [#67](https://github.com/the-kwisatz-haderach/sw-factory/issues/67) |
+| 26 | A ticket explore moves to `agent:ready` with `GITHUB_TOKEN` starts no implementer run: `GITHUB_TOKEN`'s events start no workflow run, as item 23 found for filed issues, so the ticket waits for the implementer's chaining or the 02:00 backstop ([#69](https://github.com/the-kwisatz-haderach/sw-factory/issues/69)). Untried: to answer, on the first live explore run with an easy call, check that no `issues` run of the stub follows the move | (none needed for correctness; document the no-op runs if one starts, since the implementer would then take the ticket at once) | [#67](https://github.com/the-kwisatz-haderach/sw-factory/issues/67) |
 
 **Calibrate after the first week of traced runs:**
 
@@ -709,7 +763,6 @@ Not part of this design. Each would be a fresh effort.
 - **A fallback runner** for when private Actions minutes run out ([#7](https://github.com/the-kwisatz-haderach/sw-factory/issues/7)).
 - **A cross-repo throttle**, e.g. Cloudflare Workers in front of Actions; per-repo concurrency is accepted ([#7](https://github.com/the-kwisatz-haderach/sw-factory/issues/7)).
 - **More than one human** triggering runs. The subscription can't be used on behalf of others ([#8](https://github.com/the-kwisatz-haderach/sw-factory/issues/8)).
-- **An explore task** (an `agent:explore` state before Ready). It's the natural next task, and the implementer stays compatible because a plan comment is just more input ([#10](https://github.com/the-kwisatz-haderach/sw-factory/issues/10)).
 - **A retro task**, where an agent reads traces and files factory tickets ([#16](https://github.com/the-kwisatz-haderach/sw-factory/issues/16)).
 - **Ticket sources** (feedback button, monitor, error tracker): none in v1.
 - **A closed network for the agent session.** `bwrap()` shares the host network, and `docker()` would make every target supply an image ([ADR 0001](adr/0001-sandboxed-agent-session-and-ts-entrypoint.md)).

@@ -1,6 +1,6 @@
 # Factory run
 
-You are running unattended inside a software factory run, in a target repo's GitHub Actions job. Nobody is watching and nobody can answer a question during the run. Your task skill (`/factory:implementer`, `/factory:review` or `/factory:architecture-scan`) holds the procedure and the **task contract**.
+You are running unattended inside a software factory run, in a target repo's GitHub Actions job. Nobody is watching and nobody can answer a question during the run. Your task skill (`/factory:implementer`, `/factory:review`, `/factory:architecture-scan` or `/factory:explore`) holds the procedure and the **task contract**.
 
 ## Precedence
 
