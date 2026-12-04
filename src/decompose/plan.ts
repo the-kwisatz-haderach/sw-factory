@@ -14,6 +14,9 @@ import { join } from "node:path";
 /** The tickets file, in the agent's output directory. */
 export const TICKETS_FILE = "tickets.json";
 
+/** The plan as the entrypoint writes it, in RUNNER_TEMP, for scripts/decompose/file. */
+export const PLAN_FILE = "decompose-plan.json";
+
 /** At most this many sub-tickets per spec: one spec can't eat a week of runs (§10). */
 export const MAX_TICKETS = 12;
 

@@ -13,6 +13,11 @@
 # commits on its branch, no force-push, the body rewritten. Without one, a
 # leftover branch of the same name is deleted before the push.
 #
+# When the pick says *decompose* instead (a Building spec with no
+# sub-issues), the implement job only claims the spec, and the `decompose`
+# job slices it into sub-tickets (§8c); `report-decompose-failure` handles
+# its breakage.
+#
 # Every other ending leaves the ticket labelled, with a comment and the run
 # link, and pushes nothing:
 # - no `## Checks` on the default branch (pre-flight), outcome `needs-human`,
@@ -106,6 +111,9 @@ jobs:
     # Read by report-failure, which runs even after a timeout or a cancel.
     outputs:
       ticket: ${{ steps.pick.outputs.ticket }}
+      # Set only when the pick says decompose: the decompose job's input.
+      spec: ${{ steps.pick.outputs.spec }}
+      runs_today: ${{ steps.pick.outputs.runs_today }}
       auth_failed: ${{ steps.auth.outputs.failed }}
       usage_limited: ${{ steps.usage.outputs.limited }}
     env:
@@ -192,6 +200,15 @@ jobs:
           echo "FACTORY_NODE=$FACTORY_NODE" >> "$GITHUB_ENV"
           decision="$(gh api --paginate --slurp "repos/$GH_REPO/issues?state=open&per_page=100" \
             | jq 'add // []' | "$FACTORY_NODE" "$FACTORY/src/implementer/pick-main.ts")"
+          # Decompose (§8c): this job only claims the spec; the decompose
+          # job slices it. DECOMPOSE, not SPEC: SPEC is a sub-ticket's spec.
+          spec="$(jq -r 'select(.action == "decompose") | .spec' <<< "$decision")"
+          if [ -n "$spec" ]; then
+            echo "DECOMPOSE=$spec" >> "$GITHUB_ENV"
+            { echo "spec=$spec"; echo "runs_today=$RUNS_TODAY"; } >> "$GITHUB_OUTPUT"
+            echo "Building spec #$spec has no sub-issues: the decompose job slices it." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           ticket="$(jq -r 'select(.action == "build") | .ticket' <<< "$decision")"
           if [ -z "$ticket" ]; then
             echo "No buildable \`agent:ready\` ticket (a sub-ticket counts only on a Building spec's frontier); nothing to do." \
@@ -227,12 +244,18 @@ jobs:
           echo "TICKET=" >> "$GITHUB_ENV"
 
       # The step's name and the job's id are a contract: runs-today counts
-      # today's runs by them (scripts/test/runs-today-contract.test.sh).
+      # today's runs by them (scripts/test/runs-today-contract.test.sh). A
+      # decompose run claims its spec here too, so it counts in the cap.
       - name: Claim the ticket
-        if: env.TICKET != ''
+        if: env.TICKET != '' || env.DECOMPOSE != ''
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh issue edit "$TICKET" --remove-label agent:ready --add-label agent:in-progress
+        run: |
+          if [ -n "${DECOMPOSE:-}" ]; then
+            gh issue edit "$DECOMPOSE" --remove-label agent:spec --add-label agent:in-progress
+            exit 0
+          fi
+          gh issue edit "$TICKET" --remove-label agent:ready --add-label agent:in-progress
 
       # An open PR from the ticket's branch means rework on request: the run
       # continues that PR rather than starting over from the default branch.
@@ -439,7 +462,7 @@ jobs:
           echo "CHAINED=no: the chain step broke" >> "$GITHUB_ENV"
           decision="$(gh api --paginate --slurp "repos/$GH_REPO/issues?state=open&per_page=100" \
             | jq 'add // []' | "$FACTORY_NODE" "$FACTORY/src/implementer/pick-main.ts")"
-          next="$(jq -r 'select(.action == "build") | .ticket' <<< "$decision")"
+          next="$(jq -r 'select(.action != "nothing") | .ticket // .spec' <<< "$decision")"
           if ! decision="$("$FACTORY/scripts/implementer/should-chain" "$ROUTE" "$RUNS_TODAY" "$DAILY_CAP" "$next")"; then
             echo "CHAINED=$decision" >> "$GITHUB_ENV"
             exit 0
@@ -548,3 +571,247 @@ jobs:
           fi
           printf '%s\n\nRun: %s\n' "$reason" "$RUN_URL" | gh issue comment "$TICKET" --body-file -
           gh issue edit "$TICKET" --remove-label agent:ready --remove-label agent:in-progress --add-label agent:failed
+
+  # The decompose task (docs/factory-design.md §8c): when the pick says
+  # *decompose*, the implement job has claimed the spec (`agent:spec` →
+  # `agent:in-progress`, counted in the daily cap by its claim step) and
+  # does nothing else. This job slices it. The agent reads the spec's thread
+  # and the code and writes a tickets file; the entrypoint checks it whole
+  # and plans the filing; scripts/decompose/file files each sub-ticket as a
+  # sub-issue of the spec with its `blocked_by` edges and `agent:ready`, then
+  # moves the spec back to `agent:spec` (Building). Or the agent's question
+  # is posted and the spec moves to `agent:needs-human`, filing nothing. The
+  # agent session runs in a bwrap sandbox, reads the checkout without
+  # writing to it, and can't reach GitHub. Its own job, so it gets its own
+  # 30 min timeout.
+  decompose:
+    needs: implement
+    if: needs.implement.outputs.spec != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The implement job's group, so no other implementer run starts while
+    # the spec is sliced. A run queued meanwhile can't take the spec: it is
+    # already claimed.
+    concurrency:
+      group: factory-implementer
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      # Read by the prep, written by the filing.
+      issues: write
+      # To fire the chained dispatch.
+      actions: write
+    # Read by report-decompose-failure, which runs even after a timeout or a cancel.
+    outputs:
+      usage_limited: ${{ steps.usage.outputs.limited }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Deliberately no job-level GH_TOKEN: each step that needs one sets its own.
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}
+      SPEC: ${{ needs.implement.outputs.spec }}
+      RUNS_TODAY: ${{ needs.implement.outputs.runs_today }}
+      DAILY_CAP: 4
+    steps:
+      # The plugin comes from the exact commit of this running workflow, moved
+      # out of the workspace so the target checkout can't see or load it.
+      - name: Check out the factory plugin
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .factory-plugin
+          persist-credentials: false
+
+      - name: Move the factory plugin out of the workspace
+        run: |
+          mv .factory-plugin "$RUNNER_TEMP/factory"
+          echo "FACTORY=$RUNNER_TEMP/factory" >> "$GITHUB_ENV"
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      # The default branch whatever ref the event names. Full history, for
+      # what is already built. No persisted credentials: the agent can read
+      # the whole checkout, .git/config included.
+      - name: Check out the default branch
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.DEFAULT_BRANCH }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Its own step, before the session, so the trace and the job summary
+      # have it even when the session fails or times out (§11).
+      - name: Record the decomposed commit
+        run: echo "DECOMPOSE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+      - name: Set up the sandbox
+        run: '"$FACTORY/scripts/setup-sandbox" "$FACTORY"'
+
+      # The entrypoint (src/decompose/main.ts) reads the spec's thread and
+      # the open tickets, runs the agent session in bwrap (the model token its
+      # only variable, the checkout and the plugin read-only, Opus 5.5),
+      # checks the tickets file and plans the filing into
+      # $RUNNER_TEMP/decompose-plan.json. A file it refuses fails this step,
+      # listing every problem, and nothing is filed. It aborts the session
+      # 27 min after it started, prep included, so the transcript is still
+      # written; this step's timeout only backs that up.
+      - name: Decompose
+        id: decompose
+        timeout-minutes: 28
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: '"$FACTORY/node_modules/.bin/tsx" "$FACTORY/src/decompose/main.ts"'
+
+      # A run that ended on the usage limit fails the job whatever the agent
+      # step's own outcome, so nothing is filed (§10).
+      # CLAUDE_CODE_RETRY_WATCHDOG is never passed into the sandbox, so the
+      # agent fails fast at the limit rather than waiting out the reset.
+      - name: Check for the usage limit
+        id: usage
+        if: always() && steps.decompose.outcome != 'skipped'
+        env:
+          EXECUTION_FILE: ${{ runner.temp }}/claude-execution-output.json
+        run: |
+          if "$FACTORY/scripts/usage-limited" "$EXECUTION_FILE"; then
+            echo "limited=true" >> "$GITHUB_OUTPUT"
+            echo "::error::The agent hit the subscription's usage limit (rate_limit); nothing filed."
+            exit 1
+          fi
+
+      # Files the plan (§8c), after the session and the usage check passed.
+      # Each sub-ticket is labelled `agent:ready` only once it is linked to
+      # the spec and its blockers, so a filing that breaks halfway never
+      # leaves a Ready ticket the pick would build out of order. GITHUB_TOKEN's
+      # events start no workflow run: the chain step below starts the build.
+      - name: File the sub-tickets
+        id: file
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -o pipefail
+          "$FACTORY/scripts/decompose/file" "$RUNNER_TEMP/decompose-plan.json" | tee "$RUNNER_TEMP/filing.log"
+          tail -n1 "$RUNNER_TEMP/filing.log" > "$RUNNER_TEMP/decomposed.txt"
+
+      # Chaining (§10): straight into building the spec's frontier, or on to
+      # the next job after a hand-back, as the implement job's own chain
+      # step does after `done` or `needs-human`. A failed, cancelled or
+      # usage-limited run never gets here.
+      - name: Chain to the next job
+        id: chain
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STUB_REF: ${{ github.workflow_ref }}
+        run: |
+          set -o pipefail
+          echo "CHAINED=no: the chain step broke" >> "$GITHUB_ENV"
+          route="$(jq -r 'if (.tickets | length) > 0 then "done" else "needs-human" end' "$RUNNER_TEMP/decompose-plan.json")"
+          decision="$(gh api --paginate --slurp "repos/$GH_REPO/issues?state=open&per_page=100" \
+            | jq 'add // []' | node "$FACTORY/src/implementer/pick-main.ts")"
+          next="$(jq -r 'select(.action != "nothing") | .ticket // .spec' <<< "$decision")"
+          if ! decision="$("$FACTORY/scripts/implementer/should-chain" "$route" "$RUNS_TODAY" "$DAILY_CAP" "$next")"; then
+            echo "CHAINED=$decision" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          # STUB_REF is "<owner>/<repo>/.github/workflows/<file>@<ref>".
+          stub="${STUB_REF%%@*}"
+          stub="${stub##*/}"
+          if ! gh api -X POST "repos/$GH_REPO/actions/workflows/$stub/dispatches" -f ref="$DEFAULT_BRANCH"; then
+            echo "CHAINED=no: the dispatch failed" >> "$GITHUB_ENV"
+            exit 1
+          fi
+          echo "CHAINED=$decision; \`$stub\` dispatched on \`$DEFAULT_BRANCH\`" >> "$GITHUB_ENV"
+
+      # The transcript, for seeing what the agent did (§11); `scripts/run-report`
+      # digests it. It, the trace and the job summary run after a failed,
+      # timed-out or cancelled agent step: its timeout is shorter than the
+      # job's, so they still get time.
+      - name: Upload the transcript
+        id: transcript
+        if: always() && steps.decompose.outcome != 'skipped'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: decompose-transcript-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/claude-execution-output.json
+          retention-days: 14
+          if-no-files-found: ignore
+
+      # One Langfuse trace per run (§11), in the spec's session, so its
+      # decompose, sub-ticket and finishing runs read as one story.
+      # Best-effort: missing keys, Langfuse down or its quota used up lose the
+      # trace and nothing else; the job summary says which. Only this step
+      # holds the keys.
+      - name: Trace the run in Langfuse
+        if: always() && steps.decompose.outcome != 'skipped'
+        continue-on-error: true
+        # Inside the margin the agent step's timeout leaves the job (§13 item 16).
+        timeout-minutes: 2
+        env:
+          LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+          LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+          FACTORY_SHA: ${{ job.workflow_sha }}
+          EXECUTION_FILE: ${{ runner.temp }}/claude-execution-output.json
+          JOB_STATUS: ${{ job.status }}
+          USAGE_LIMITED: ${{ steps.usage.outputs.limited }}
+          FILE_OUTCOME: ${{ steps.file.outcome }}
+        run: '"$FACTORY/scripts/run-record" trace decompose'
+
+      # Deterministic, from what the steps above recorded, read by
+      # scripts/run-record the same way as the trace. A run that didn't get
+      # through filing reads as `failed`.
+      - name: Write the job summary
+        if: always()
+        env:
+          FACTORY_SHA: ${{ job.workflow_sha }}
+          EXECUTION_FILE: ${{ runner.temp }}/claude-execution-output.json
+          JOB_STATUS: ${{ job.status }}
+          USAGE_LIMITED: ${{ steps.usage.outputs.limited }}
+          FILE_OUTCOME: ${{ steps.file.outcome }}
+          ARTIFACT_NAME: decompose-transcript-${{ github.run_attempt }}
+          ARTIFACT_URL: ${{ steps.transcript.outputs.artifact-url }}
+        run: '"$FACTORY/scripts/run-record" summary decompose >> "$GITHUB_STEP_SUMMARY"'
+
+  # A separate job, because a timed-out or cancelled job skips its own
+  # failure() steps (docs/factory-design.md §13 item 4). A decompose run that
+  # claimed its spec and then broke lands here: the spec goes to
+  # `agent:failed` with the run link. A usage-limited run lands here too, but
+  # isn't a failure: the spec goes back to `agent:spec` for the next
+  # backstop. Whatever the filing made before it broke stays: a retry finds
+  # sub-issues on the spec, so it builds them rather than decomposing again.
+  report-decompose-failure:
+    needs: [implement, decompose]
+    if: (failure() || cancelled()) && needs.implement.outputs.spec != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      SPEC: ${{ needs.implement.outputs.spec }}
+      USAGE_LIMITED: ${{ needs.decompose.outputs.usage_limited }}
+    steps:
+      # Labels written with GITHUB_TOKEN start no run, so the spec waits for
+      # the next daily backstop.
+      - name: Re-queue the spec after the usage limit
+        if: env.USAGE_LIMITED == 'true'
+        run: |
+          printf 'Usage limit hit, re-queued for the next backstop.\n\nRun: %s\n' "$RUN_URL" | gh issue comment "$SPEC" --body-file -
+          gh issue edit "$SPEC" --remove-label agent:in-progress --add-label agent:spec
+
+      - name: Mark the spec failed
+        if: env.USAGE_LIMITED != 'true'
+        run: |
+          reason="The decompose run broke before it finished (a failed step, a timeout, a cancel, or a tickets file it refused). See the run for what went wrong, then re-add \`agent:spec\` to retry. Any sub-tickets it filed before it broke stay: the retry builds them instead of slicing the spec again."
+          printf '%s\n\nRun: %s\n' "$reason" "$RUN_URL" | gh issue comment "$SPEC" --body-file -
+          gh issue edit "$SPEC" --remove-label agent:spec --remove-label agent:in-progress --add-label agent:failed

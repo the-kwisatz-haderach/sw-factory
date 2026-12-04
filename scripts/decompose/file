@@ -29,7 +29,8 @@ joined() { printf '#%s, ' "$@" | sed 's/, $//'; }
 
 spec="$(jq -r .spec "$plan")"
 ids=() numbers=()
-while IFS= read -r ticket; do
+# The tickets come in on fd 3, so no gh call in the loop can read them off stdin.
+while IFS= read -r ticket <&3; do
   created="$(jq -c '{title, body}' <<< "$ticket" | gh api -X POST "repos/$GH_REPO/issues" --input -)"
   id="$(jq -er .id <<< "$created")" number="$(jq -er .number <<< "$created")"
   ids+=("$id") numbers+=("$number")
@@ -43,7 +44,7 @@ while IFS= read -r ticket; do
   line="Filed #$number: $(jq -r .title <<< "$ticket")"
   if [ "${#blockers[@]}" -gt 0 ]; then line="$line, blocked by $(joined "${blockers[@]}")"; fi
   echo "$line"
-done < <(jq -c '.tickets[]' "$plan")
+done 3< <(jq -c '.tickets[]' "$plan")
 
 remove="$(jq -r .remove "$plan")" add="$(jq -r .add "$plan")"
 jq -r .comment "$plan" | gh issue comment "$spec" --body-file - > /dev/null
