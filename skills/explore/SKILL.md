@@ -14,6 +14,7 @@ The prompt gives you:
 
 - **Output directory:** an absolute path outside the repo, the only place you can write. You write the findings file there.
 - **Batch:** the tickets to judge, by number.
+- **Open tickets:** under `=== Open tickets ===`, every open ticket in the repo as `#<n>: <title>`, the batch's own included. It is the whole backlog you judge duplicates against.
 - Each batched ticket's whole thread, under `=== Ticket #<n> ===`: its title, body and every comment, oldest first. An earlier "Exploration finding" and the owner's answers to its questions are part of it.
 
 The repo is checked out at its default branch, read-only: you can read everything and run read-only git, but you can't change or commit anything, run its code or reach GitHub.
@@ -44,14 +45,21 @@ A ticket is an easy call only when every one of these holds, each judged on what
 - **No unasked changes.** It touches no checks, workflows or public interface the ticket doesn't ask to change.
 - **No open question.** Nothing is left for the owner to decide.
 
-Short of any one, the recommendation is `decide`: the ticket goes to Needs human with your questions, each with the answer you recommend, so the owner can decide in seconds. When in doubt, it isn't an easy call.
+Short of any one, and with no close to recommend (below), the recommendation is `decide`: the ticket goes to Needs human with your questions, each with the answer you recommend, so the owner can decide in seconds. When in doubt, it isn't an easy call.
+
+## Duplicates and merit
+
+Before the easy-call bar, ask whether the ticket should be built at all. Either answer below sends it to Needs human recommending a close; the owner closes it, never you or the factory.
+
+- **A duplicate** asks for the same change as another open ticket, so building both would do the work twice. Check every ticket in the open-tickets list, not just the batch: pick out those whose titles name the same behaviour, module or symptom, and settle it from what you can read (the batch's threads, the code each would touch). A shared word or area isn't enough; the same outcome is. Then set `duplicateOf` to the other ticket's number and recommend `close-duplicate`. Name the ticket to keep in `proposedChange`, usually the older or fuller one, and what this one adds to it, if anything. Never name a ticket that isn't in the open-tickets list, or the ticket itself. When two tickets overlap but each asks for something the other doesn't, it's no duplicate: say so in a question and recommend `decide`.
+- **No merit** means building it wouldn't make the project better: the code already does it, it contradicts an ADR or the glossary without saying why, or its cost outweighs what it fixes. Set `merit` to `no`, recommend `close-not-planned`, and state the reason in `proposedChange`, citing what you read (a file, a commit, an ADR). Where you can't tell whether it has merit, `merit` is `unclear` and the recommendation is `decide`, with the question that would settle it.
 
 ## Procedure
 
 1. **Read** the target repo's `CLAUDE.md`, `GLOSSARY.md` and `docs/adr/` if they exist.
 2. **For each batched ticket**, read its whole thread. If it carries an earlier finding, start from it: the owner's later comments answer its questions, and an answered question is no longer open.
 3. **Read the code** the ticket would touch: find it, follow its callers and tests, and check the glossary's terms and the ADRs against what the ticket asks.
-4. **Judge** it against the easy-call bar, recording each condition with a one-line reason.
+4. **Judge** whether it duplicates an open ticket or lacks merit, then judge it against the easy-call bar, recording each condition with a one-line reason.
 5. **Write the findings file** `<output directory>/findings.json`, as your final act, in the format below.
 
 A give-up (you couldn't read the repo at all) ends the run without the findings file. Make the reason your last message: the run fails, and the owner reads why in the transcript.
@@ -119,12 +127,15 @@ A give-up (you couldn't read the repo at all) ends the run without the findings 
   - `noAdrDecision`: needs no ADR-worthy decision and contradicts no ADR.
   - `noUnaskedChanges`: touches no checks, workflows or public interface it doesn't ask for.
   - `noOpenQuestions`: leaves no question for the owner.
-- `duplicateOf`: `null`, or the number of an open ticket that asks for the same thing. A suspected duplicate is never an easy call: ask the owner which to keep.
+- `duplicateOf`: `null`, or the number of another open ticket that asks for the same thing. A suspected duplicate is never an easy call.
 - `touches`: the files or modules the change would touch; empty only if you found none.
 - `proposedChange`: the change, in a sentence or two, or why there should be none.
 - `acceptanceCheck`: what would show it's done.
 - `questions`: each `{ "question": "...", "recommendedAnswer": "..." }`; empty for an easy call.
-- `recommendation`: `ready` or `decide`.
-  - `ready` only with `merit` `yes`, a `ticketClass`, every condition met and no questions.
-  - `decide` with at least one question. A ticket without merit is a `decide` too: ask whether to close it, recommending what you'd do.
+- `recommendation`: `ready`, `decide`, `close-not-planned` or `close-duplicate`.
+  - `ready` only with `merit` `yes`, a `ticketClass`, every condition met, no `duplicateOf` and no questions.
+  - `decide` with at least one question.
+  - `close-not-planned` only with `merit` other than `yes`, the reason stated in `proposedChange`.
+  - `close-duplicate` only with `duplicateOf` set.
+  - The two closes may carry questions too; neither closes anything.
 - No other keys.

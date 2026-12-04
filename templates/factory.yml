@@ -6,6 +6,7 @@
 # implementer's owners, and explore takes the same owners' labels.
 # To opt out of the architecture scan, delete the `architecture-scan` job; the
 # 03:00 cron then starts nothing.
+# To opt out of explore, delete the `explore` job.
 name: factory
 
 on:

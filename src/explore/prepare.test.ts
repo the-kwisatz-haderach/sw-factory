@@ -14,7 +14,11 @@ const pathBefore = process.env["PATH"];
 const git = (dir: string, ...args: string[]) =>
   execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" }).trim();
 
-const listed = (n: number, createdAt: string) => ({ number: n, createdAt });
+const listed = (n: number, createdAt: string, ...labels: string[]) => ({
+  number: n,
+  createdAt,
+  labels: ["agent:explore", ...labels].map((name) => ({ id: `L_${name}`, name, description: "", color: "ededed" })),
+});
 
 before(() => {
   tmp = realpathSync(mkdtempSync(join(tmpdir(), "explore-prepare-test-")));
@@ -26,8 +30,9 @@ before(() => {
   git(repo, "commit", "-qm", "one");
 
   // A stub gh: o/r has seven Exploring tickets, listed newest first as gh
-  // does, two created the same minute; few/r has two; none/r has none.
-  // Ticket 4's thread holds an earlier finding and the owner's answer.
+  // does, two created the same minute; few/r has two; none/r has none;
+  // cand/r has seven, two of them architecture candidates. Ticket 4's thread
+  // holds an earlier finding and the owner's answer.
   const seven = [
     listed(31, "2026-11-07T10:00:00Z"),
     listed(12, "2026-11-06T10:00:00Z"),
@@ -36,6 +41,21 @@ before(() => {
     listed(4, "2026-11-03T10:00:00Z"),
     listed(6, "2026-11-01T10:00:00Z"),
     listed(5, "2026-11-01T10:00:00Z"),
+  ];
+  const withCandidates = [
+    listed(31, "2026-11-07T10:00:00Z"),
+    listed(12, "2026-11-06T10:00:00Z", "architecture-candidate"),
+    listed(30, "2026-11-05T10:00:00Z"),
+    listed(9, "2026-11-04T10:00:00Z"),
+    listed(4, "2026-11-03T10:00:00Z"),
+    listed(6, "2026-11-01T10:00:00Z", "architecture-candidate", "agent:needs-human"),
+    listed(5, "2026-11-01T10:00:00Z"),
+  ];
+  // Every open ticket, the batch's own included, as gh lists them.
+  const open = [
+    { number: 9, title: "Ticket 9" },
+    { number: 4, title: "Totals are off by a cent" },
+    { number: 3, title: "Round totals per line" },
   ];
   const four = {
     number: 4,
@@ -57,6 +77,8 @@ before(() => {
   fixture("o.json", seven);
   fixture("few.json", [listed(8, "2026-11-02T00:00:00Z"), listed(2, "2026-11-01T00:00:00Z")]);
   fixture("none.json", []);
+  fixture("cand.json", withCandidates);
+  fixture("open.json", open);
   fixture("4.json", four);
   fixture("9.json", other(9));
   const bin = join(tmp, "bin");
@@ -64,12 +86,14 @@ before(() => {
   writeFileSync(
     join(bin, "gh"),
     `#!/usr/bin/env bash
-list="issue list --label agent:explore --state open --limit 1000 --json number,createdAt"
+list="issue list --label agent:explore --state open --limit 1000 --json number,createdAt,labels"
 view="--json number,title,body,comments"
 case "$*" in
   "$list --repo o/r") cat "${fixtures}/o.json" ;;
   "$list --repo few/r") cat "${fixtures}/few.json" ;;
   "$list --repo none/r") cat "${fixtures}/none.json" ;;
+  "$list --repo cand/r") cat "${fixtures}/cand.json" ;;
+  "issue list --state open --limit 1000 --json number,title --repo o/r") cat "${fixtures}/open.json" ;;
   "issue view 4 --repo o/r $view") cat "${fixtures}/4.json" ;;
   "issue view 9 --repo o/r $view") cat "${fixtures}/9.json" ;;
   *) echo "unexpected gh $*" >&2; exit 1 ;;
@@ -86,15 +110,30 @@ after(() => {
 });
 
 test("the batch is the oldest Exploring tickets first, at most 5", async () => {
-  assert.deepEqual(await readBatch(repo, "o/r"), [5, 6, 4, 9, 30]);
+  assert.deepEqual(await readBatch(repo, "o/r"), { batch: [5, 6, 4, 9, 30], candidates: [] });
 });
 
 test("fewer than 5 Exploring tickets are all batched, oldest first", async () => {
-  assert.deepEqual(await readBatch(repo, "few/r"), [2, 8]);
+  assert.deepEqual(await readBatch(repo, "few/r"), { batch: [2, 8], candidates: [] });
 });
 
 test("no Exploring ticket: an empty batch", async () => {
-  assert.deepEqual(await readBatch(repo, "none/r"), []);
+  assert.deepEqual(await readBatch(repo, "none/r"), { batch: [], candidates: [] });
+});
+
+test("architecture candidates are split out of the batch, oldest first, and don't count toward the cap", async () => {
+  assert.deepEqual(await readBatch(repo, "cand/r"), { batch: [5, 4, 9, 30, 31], candidates: [6, 12] });
+});
+
+test("every open ticket's number and title is read, for judging duplicates against the whole backlog", async () => {
+  const context = await prepareExploreContext({
+    repoDir: repo, outDir: join(tmp, "out-open"), repo: "o/r", factoryDir: FACTORY_DIR, batch: [9],
+  });
+  assert.deepEqual(context.openTickets, [
+    { number: 3, title: "Round totals per line" },
+    { number: 4, title: "Totals are off by a cent" },
+    { number: 9, title: "Ticket 9" },
+  ]);
 });
 
 test("each batched ticket's whole thread is read, earlier findings and answers included, in the batch's order", async () => {
