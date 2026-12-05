@@ -165,9 +165,13 @@ async function dryRun(clone: string, chosen: number | undefined): Promise<void> 
   if (picked.ready.length > 0) {
     console.log(`Would ready: ${picked.ready.map((t) => `#${t}`).join(", ")} (not labelled: a dry run only reads).`);
   }
-  console.log(
-    `Pick: ${picked.action === "build" ? `build #${picked.ticket} from ${picked.base}, PR into ${picked.prTarget}` : "nothing to build"}.`,
-  );
+  const job =
+    picked.action === "build"
+      ? `build #${picked.ticket} from ${picked.base}, PR into ${picked.prTarget}`
+      : picked.action === "decompose"
+        ? `decompose spec #${picked.spec} (dry-run it with src/decompose/main.ts --dry-run --repo <clone>)`
+        : "nothing to build";
+  console.log(`Pick: ${job}.`);
   const ticket = chosen ?? (picked.action === "build" ? picked.ticket : undefined);
   if (ticket === undefined) return;
   // A --ticket other than the pick's is built as a plain ticket.

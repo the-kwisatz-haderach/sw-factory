@@ -24,7 +24,7 @@ file="${1:?usage: payloads <execution-file> <attrs.json>}" attrs="${2:?usage: pa
 
 refuse() { echo "$1" >&2; exit 2; }
 get() { jq -r --arg k "$1" '.[$k] // "" | tostring' "$attrs"; }
-case "$(get task)" in implementer|review|architecture-scan|explore) ;; *) refuse "Unknown task '$(get task)'." ;; esac
+case "$(get task)" in implementer|review|architecture-scan|explore|decompose) ;; *) refuse "Unknown task '$(get task)'." ;; esac
 case "$(get outcome)" in done|needs-human|failed|usage-limited) ;; *) refuse "Unknown outcome '$(get outcome)'." ;; esac
 case "$(get verdict)" in ""|pass|fail) ;; *) refuse "Unknown review verdict '$(get verdict)'." ;; esac
 [[ "$(get run_id)" =~ ^[1-9][0-9]{0,15}$ ]] || refuse "Run id '$(get run_id)' is not a run id."
@@ -78,6 +78,7 @@ jq -c --slurpfile attrs "$attrs" '
   | (if $a.task == "review" then "review PR #\($a.pr)"
      elif $a.task == "architecture-scan" then "architecture scan"
      elif $a.task == "explore" then "explore \(($a.tickets // "") | split(" ") | map(select(. != "") | "#\(.)") | join(" "))"
+     elif $a.task == "decompose" then "decompose #\($ticket)"
      else "implementer #\($ticket)" end) as $name
   | ([$m[] | select(.type == "result")] | last) as $result
   | [ $a | {repo, task, ticket, tickets, pr, run_id, run_url, rework_round: .round, outcome, verdict,

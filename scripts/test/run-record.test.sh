@@ -26,6 +26,7 @@ prepare() {
   [ -z "${FILED:-}" ] || printf '%s\n' "$FILED" > "$work/temp/filed.txt"
   [ -z "${APPLIED:-}" ] || printf '%s\n' "$APPLIED" > "$work/temp/applied.txt"
   [ -z "${HANDED_BACK:-}" ] || printf '%s\n' "$HANDED_BACK" > "$work/temp/handed-back.txt"
+  [ -z "${DECOMPOSED:-}" ] || printf '%s\n' "$DECOMPOSED" > "$work/temp/decomposed.txt"
   [ -z "${LANGFUSE_LINE:-}" ] || printf '%s\n' "$LANGFUSE_LINE" > "$work/temp/run-record-langfuse.md"
   [ -z "${TRANSCRIPT:-}" ] || printf '%s\n' "$TRANSCRIPT" > "$work/temp/transcript.json"
 }
@@ -351,6 +352,58 @@ FACTS=("${candidates_only[@]}")
 expect_output "explore trace: only hand-backs is done, with no tickets" '{"outcome":"done","tickets":""}' \
   attrs explore '{outcome, tickets}'
 HANDED_BACK=''
+
+# Decompose: what its filing step wrote, in a file of its own.
+decompose=(GH_REPO=owner/target GITHUB_RUN_ID=8181 GITHUB_RUN_ATTEMPT=1
+  RUN_URL=https://example.test/owner/target/actions/runs/8181
+  FACTORY_SHA=0123456789abcdef0123456789abcdef01234567 DECOMPOSE_SHA=HEAD DEFAULT_BRANCH=main
+  JOB_STATUS=success USAGE_LIMITED= FILE_OUTCOME=success SPEC=40 RUNS_TODAY=1 DAILY_CAP=4
+  ARTIFACT_NAME=decompose-transcript-1 ARTIFACT_URL=)
+FACTS=("${decompose[@]}" "CHAINED=yes: #41 is the next the pick would build or decompose; \`factory.yml\` dispatched on \`main\`")
+DECOMPOSED='Filed 3 sub-tickets of #40: #41, #42, #43.'
+expect_output "decompose summary: sub-tickets filed" "$(cat <<EOF
+### Decompose run
+
+- **Spec:** #40
+- **Decomposed:** \`HEAD\` on main
+- **Outcome:** Filed 3 sub-tickets of #40: #41, #42, #43.
+- **Runs today:** 2 of 4, this one included
+- **Chained:** yes: #41 is the next the pick would build or decompose; \`factory.yml\` dispatched on \`main\`
+- **Turns, tokens and cost:** no transcript
+- **Skills run:** unknown (no transcript)
+- **Transcript:** none (no execution file was uploaded)
+- **Langfuse:** not traced (the trace step didn't finish)
+EOF
+)" record summary decompose
+FACTS=("${decompose[@]}" JOB_STATUS=cancelled)
+expect_output "decompose summary: filed, then cancelled, still says what it filed" \
+  "- **Outcome:** Filed 3 sub-tickets of #40: #41, #42, #43." line Outcome summary decompose
+DECOMPOSED='Handed spec #40 back to Needs human; filed nothing.'
+FACTS=("${decompose[@]}")
+expect_output "decompose summary: a hand-back" \
+  "- **Outcome:** Handed spec #40 back to Needs human; filed nothing." line Outcome summary decompose
+DECOMPOSED=''
+FACTS=("${decompose[@]}" JOB_STATUS=failure FILE_OUTCOME=failure)
+expect_output "decompose summary: a broken run" \
+  "- **Outcome:** \`failed\` (job failure); report-decompose-failure moves the spec to \`agent:failed\`" \
+  line Outcome summary decompose
+FACTS=("${decompose[@]}" USAGE_LIMITED=true JOB_STATUS=failure FILE_OUTCOME=skipped)
+expect_output "decompose summary: the usage limit" \
+  "- **Outcome:** usage limit hit; nothing filed, report-decompose-failure puts the spec back in \`agent:spec\`" \
+  line Outcome summary decompose
+FACTS=("${decompose[@]}" SPEC=)
+expect_output "decompose summary: an unrecorded spec" "- **Spec:** unknown" line Spec summary decompose
+
+DECOMPOSED='Filed 3 sub-tickets of #40: #41, #42, #43.'
+FACTS=("${decompose[@]}")
+expect_output "decompose trace: filed is done, in the spec's session" \
+  '{"task":"decompose","repo":"owner/target","ticket":"40","tickets":"","pr":"","run_id":"8181","run_attempt":"1","run_url":"'"$url"'/8181","round":"","outcome":"done","verdict":"","skills":[]}' \
+  attrs decompose
+DECOMPOSED='Handed spec #40 back to Needs human; filed nothing.'
+expect_output "decompose trace: a hand-back is needs-human" '"needs-human"' attrs decompose .outcome
+DECOMPOSED=''
+FACTS=("${decompose[@]}" JOB_STATUS=failure FILE_OUTCOME=skipped)
+expect_output "decompose trace: a broken run" '"failed"' attrs decompose .outcome
 
 expect_status "an unknown task is refused" 2 record summary other
 expect_status "an unknown mode is refused" 2 record report implementer

@@ -23,7 +23,7 @@ const nothing = (ready: number[] = []) => ({ action: "nothing", ready });
 function issue(
   number: number,
   createdAt: string,
-  { labels = ["agent:ready"], parent = null as number | null, blockedBy = 0, pullRequest = false } = {},
+  { labels = ["agent:ready"], parent = null as number | null, blockedBy = 0, subIssues = 0, pullRequest = false } = {},
 ): Record<string, unknown> {
   return {
     number,
@@ -33,6 +33,7 @@ function issue(
     labels: labels.map((name) => ({ name })),
     parent_issue_url: parent === null ? null : `${REPO}/issues/${parent}`,
     issue_dependencies_summary: { blocked_by: blockedBy, total_blocked_by: blockedBy, blocking: 0, total_blocking: 0 },
+    sub_issues_summary: { total: subIssues, completed: 0, percent_completed: 0 },
     ...(pullRequest ? { pull_request: { url: `${REPO}/pulls/${number}` } } : {}),
   };
 }
@@ -76,13 +77,13 @@ test("a Ready sub-ticket whose spec isn't Building is skipped", () => {
 });
 
 test("a Ready sub-ticket of a Building spec is built from and into the spec's integration branch", () => {
-  const issues = [issue(1, "2026-10-01T00:00:00Z", { labels: ["agent:spec"] }), issue(2, "2026-10-02T00:00:00Z", { parent: 1 })];
+  const issues = [issue(1, "2026-10-01T00:00:00Z", { labels: ["agent:spec"], subIssues: 2 }), issue(2, "2026-10-02T00:00:00Z", { parent: 1 })];
   assert.deepEqual(pick({ issues }), sub(2, 1));
 });
 
 test("a Ready sub-ticket with an open blocker is skipped", () => {
   const issues = [
-    issue(1, "2026-10-01T00:00:00Z", { labels: ["agent:spec"] }),
+    issue(1, "2026-10-01T00:00:00Z", { labels: ["agent:spec"], subIssues: 2 }),
     issue(2, "2026-10-02T00:00:00Z", { parent: 1, blockedBy: 1 }),
     issue(3, "2026-10-03T00:00:00Z", { parent: 1 }),
   ];
@@ -94,13 +95,13 @@ test("a sub-ticket whose blockers are all closed, even as not planned, is built"
   // The API counts only open blockers in `blocked_by`; `total_blocked_by` keeps the closed ones.
   const unblocked = issue(2, "2026-10-02T00:00:00Z", { parent: 1 });
   unblocked["issue_dependencies_summary"] = { blocked_by: 0, total_blocked_by: 2, blocking: 0, total_blocking: 0 };
-  const issues = [issue(1, "2026-10-01T00:00:00Z", { labels: ["agent:spec"] }), unblocked];
+  const issues = [issue(1, "2026-10-01T00:00:00Z", { labels: ["agent:spec"], subIssues: 2 }), unblocked];
   assert.deepEqual(pick({ issues }), sub(2, 1));
 });
 
 test("a sub-ticket in Needs human or Failed is never picked", () => {
   const issues = [
-    issue(1, "2026-10-01T00:00:00Z", { labels: ["agent:spec"] }),
+    issue(1, "2026-10-01T00:00:00Z", { labels: ["agent:spec"], subIssues: 2 }),
     issue(2, "2026-10-02T00:00:00Z", { parent: 1, labels: ["agent:needs-human"] }),
     issue(3, "2026-10-03T00:00:00Z", { parent: 1, labels: ["agent:failed"] }),
   ];
@@ -110,7 +111,7 @@ test("a sub-ticket in Needs human or Failed is never picked", () => {
 test("plain tickets and frontier sub-tickets share one queue, oldest first", () => {
   const issues = [
     issue(10, "2026-11-10T00:00:00Z"),
-    issue(1, "2026-10-01T00:00:00Z", { labels: ["agent:spec"] }),
+    issue(1, "2026-10-01T00:00:00Z", { labels: ["agent:spec"], subIssues: 2 }),
     issue(8, "2026-11-08T00:00:00Z", { parent: 1 }),
     issue(6, "2026-11-06T00:00:00Z", { parent: 1, blockedBy: 1 }),
     issue(9, "2026-11-09T00:00:00Z"),
@@ -122,7 +123,7 @@ test("plain tickets and frontier sub-tickets share one queue, oldest first", () 
 
 test("a Building spec's unlabelled open sub-tickets are readied, and the oldest on the frontier built", () => {
   const issues = [
-    issue(1, "2026-10-01T00:00:00Z", { labels: ["agent:spec"] }),
+    issue(1, "2026-10-01T00:00:00Z", { labels: ["agent:spec"], subIssues: 6 }),
     // Unlabelled, or labelled only outside the factory: readied.
     issue(2, "2026-10-02T00:00:00Z", { parent: 1, labels: [] }),
     issue(3, "2026-10-03T00:00:00Z", { parent: 1, labels: ["enhancement"], blockedBy: 1 }),
@@ -151,6 +152,46 @@ test("a snapshot the API never gives stops the pick rather than misreading it", 
 
 test("a Ready sub-ticket whose spec is in another repo is skipped", () => {
   const elsewhere = { ...issue(2, "2026-10-02T00:00:00Z"), parent_issue_url: "https://api.github.com/repos/o/other/issues/1" };
-  const issues = [issue(1, "2026-10-01T00:00:00Z", { labels: ["agent:spec"] }), elsewhere];
+  const issues = [issue(1, "2026-10-01T00:00:00Z", { labels: ["agent:spec"], subIssues: 2 }), elsewhere];
   assert.deepEqual(pick({ issues }), nothing());
+});
+
+test("a Building spec with no sub-issues is decomposed, ahead of an older Ready ticket", () => {
+  const issues = [issue(3, "2026-10-01T00:00:00Z"), issue(7, "2026-11-07T00:00:00Z", { labels: ["agent:spec"] })];
+  assert.deepEqual(pick({ issues }), { action: "decompose", spec: 7, ready: [] });
+});
+
+test("a decompose still carries another Building spec's readying writes", () => {
+  const issues = [
+    issue(1, "2026-10-01T00:00:00Z", { labels: ["agent:spec"], subIssues: 1 }),
+    issue(2, "2026-10-02T00:00:00Z", { parent: 1, labels: [] }),
+    issue(7, "2026-11-07T00:00:00Z", { labels: ["agent:spec"] }),
+  ];
+  assert.deepEqual(pick({ issues }), { action: "decompose", spec: 7, ready: [2] });
+});
+
+test("the oldest Building spec with no sub-issues is decomposed first", () => {
+  // Newest first, as the API lists them.
+  const issues = [
+    issue(9, "2026-11-09T00:00:00Z", { labels: ["agent:spec"] }),
+    issue(7, "2026-11-07T00:00:00Z", { labels: ["agent:spec"] }),
+  ];
+  assert.deepEqual(pick({ issues }), { action: "decompose", spec: 7, ready: [] });
+});
+
+test("a Building spec whose sub-issues are all closed is never decomposed again", () => {
+  // Its sub-tickets are closed, so none is in the snapshot; its summary still counts them.
+  const issues = [issue(1, "2026-10-01T00:00:00Z", { labels: ["agent:spec"], subIssues: 2 })];
+  assert.deepEqual(pick({ issues }), nothing());
+});
+
+test("a spec not in Building is never decomposed", () => {
+  const states = ["ready-for-agent", "agent:in-progress", "agent:needs-human", "agent:failed", "agent:in-review"];
+  const issues = states.map((label, i) => issue(i + 1, "2026-10-01T00:00:00Z", { labels: [label] }));
+  assert.deepEqual(pick({ issues }), nothing());
+});
+
+test("a Building spec without a sub-issue count stops the pick rather than decomposing it", () => {
+  const { sub_issues_summary: _, ...noCount } = issue(7, "2026-11-07T00:00:00Z", { labels: ["agent:spec"] });
+  assert.throws(() => pick({ issues: [noCount] }), /Spec 7 in the snapshot has no sub-issue count/);
 });

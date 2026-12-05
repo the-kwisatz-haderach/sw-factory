@@ -28,6 +28,8 @@ export type Job =
       /** The branch its PR merges into. */
       readonly prTarget: string;
     }
+  /** A Building spec with no sub-issues: the decompose task slices it (§8c). */
+  | { readonly action: "decompose"; readonly spec: number }
   | { readonly action: "nothing" };
 
 export type Pick = Job & {
@@ -47,6 +49,8 @@ interface OpenIssue {
   readonly parentUrl: string | null;
   /** Its blockers still open: any close of a blocker, not planned included, resolves it. */
   readonly openBlockers: number;
+  /** Its sub-issues, open or closed; always known for a Building spec. */
+  readonly subIssues: number | undefined;
   readonly createdAt: string;
   readonly labels: readonly string[];
 }
@@ -64,6 +68,9 @@ export function pick(snapshot: Snapshot): Pick {
   // it is. The pick counts them Ready already, so it agrees with the
   // writes the workflow makes before the job.
   const readied = tickets.filter((t) => specOf(t) !== undefined && !t.labels.some((l) => l.startsWith(AGENT_PREFIX)));
+  const writes = readied.map((t) => t.number);
+  const decompose = toDecompose(tickets);
+  if (decompose !== undefined) return { action: "decompose", spec: decompose, ready: writes };
   const ready = tickets
     .filter((t) => t.labels.includes(READY_LABEL) || readied.includes(t))
     // A sub-ticket waits for its spec: built on its own, it would land on
@@ -72,13 +79,25 @@ export function pick(snapshot: Snapshot): Pick {
     // On the frontier only: a slice is never built before the slices it
     // depends on.
     .filter((t) => t.parentUrl === null || (specOf(t) !== undefined && t.openBlockers === 0))
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.number - b.number);
+    .sort(oldestFirst);
   const first = ready[0];
-  const writes = readied.map((t) => t.number);
   if (first === undefined) return { action: "nothing", ready: writes };
   const spec = specOf(first) ?? null;
   const branch = spec === null ? snapshot.defaultBranch : integrationBranch(spec);
   return { action: "build", ticket: first.number, spec, base: branch, prTarget: branch, ready: writes };
+}
+
+/**
+ * The oldest Building spec with no sub-issues, open or closed: it has
+ * nothing to build until it is sliced. It comes ahead of the Ready queue, so
+ * building starts straight after.
+ */
+function toDecompose(tickets: readonly OpenIssue[]): number | undefined {
+  return tickets.filter((t) => t.labels.includes(SPEC_LABEL) && t.subIssues === 0).sort(oldestFirst)[0]?.number;
+}
+
+function oldestFirst(a: OpenIssue, b: OpenIssue): number {
+  return a.createdAt.localeCompare(b.createdAt) || a.number - b.number;
 }
 
 /**
@@ -102,14 +121,15 @@ function openIssue(raw: unknown): OpenIssue | undefined {
   const dependencies = raw["issue_dependencies_summary"];
   const openBlockers = isRecord(dependencies) ? dependencies["blocked_by"] : undefined;
   if (typeof openBlockers !== "number") throw new Error(`Issue ${number} in the snapshot has no open-blocker count.`);
-  return {
-    number,
-    url,
-    parentUrl,
-    openBlockers,
-    createdAt,
-    labels: labels.map((l: unknown) => (isRecord(l) && typeof l["name"] === "string" ? l["name"] : String(l))),
-  };
+  const names = labels.map((l: unknown) => (isRecord(l) && typeof l["name"] === "string" ? l["name"] : String(l)));
+  const summary = raw["sub_issues_summary"];
+  const subIssues = isRecord(summary) && typeof summary["total"] === "number" ? summary["total"] : undefined;
+  // Read for a Building spec only: a missing count must never read as none,
+  // or a sliced spec would be decomposed again.
+  if (subIssues === undefined && names.includes(SPEC_LABEL)) {
+    throw new Error(`Spec ${number} in the snapshot has no sub-issue count.`);
+  }
+  return { number, url, parentUrl, openBlockers, subIssues, createdAt, labels: names };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

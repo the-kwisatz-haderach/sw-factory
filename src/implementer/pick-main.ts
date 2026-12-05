@@ -8,8 +8,9 @@
 //     | node "$FACTORY/src/implementer/pick-main.ts"
 //     Reads every open issue on stdin, and the repo's default branch from
 //     DEFAULT_BRANCH, and prints the pick as one line of JSON:
-//     {"action":"build","ticket":<n>,"spec":<n>|null,"base":"<branch>","prTarget":"<branch>","ready":[<n>…]}
-//     or {"action":"nothing","ready":[<n>…]}. Exits 1 on input that isn't a
+//     {"action":"build","ticket":<n>,"spec":<n>|null,"base":"<branch>","prTarget":"<branch>","ready":[<n>…]},
+//     {"action":"decompose","spec":<n>,"ready":[<n>…]} or
+//     {"action":"nothing","ready":[<n>…]}. Exits 1 on input that isn't a
 //     list of issues, or without DEFAULT_BRANCH.
 import { text } from "node:stream/consumers";
 import { pick } from "./pick.ts";

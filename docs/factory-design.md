@@ -26,6 +26,16 @@ flowchart TD
     end
 
     cap -. "no: exit before claiming" .-> ready
+
+    owner -- "adds agent:spec to a spec" --> building(["agent:spec<br/>Building"]):::state
+    building -- "no sub-issues: the pick says decompose" --> cap
+    subgraph decomp["Decompose job · 30 min"]
+        slice["Claude Code /factory:decompose<br/>tickets file, checked whole"]
+    end
+    claim -. "a spec: claim it, then" .-> slice
+    slice -- "files ≤ 12 sub-tickets with blocked_by edges,<br/>each agent:ready; spec back to Building; chain" --> ready
+    slice -- "needs-human: a question" --> nh
+    slice -- "run broke" --> failed
     outcome -- done --> pr["Push agent/issue-n<br/>PR as claude[bot]"]
     pr --> inreview(["agent:in-review"]):::state
     outcome -- needs-human --> nh(["agent:needs-human<br/>+ question or reason"]):::state
@@ -69,6 +79,7 @@ flowchart TD
 8. [Task: automated review](#8-task-automated-review)
    - 8a. [Task: architecture scan](#8a-task-architecture-scan)
    - 8b. [Task: explore](#8b-task-explore)
+   - 8c. [Task: decompose](#8c-task-decompose)
 9. [Bookkeeping jobs](#9-bookkeeping-jobs)
 10. [Brakes](#10-brakes)
 11. [Observability](#11-observability)
@@ -80,7 +91,7 @@ flowchart TD
 
 ## 1. Problem and standing constraints
 
-**Problem:** ready tickets that nobody builds, and their PRs waiting for review. So v1 has two tasks, **implementer** and **automated review**, and a human reviews every PR into the default branch (a sub-PR into a spec's integration branch is merged on a review pass, [ADR 0002](adr/0002-sub-prs-merge-into-the-integration-branch.md)). An **architecture scan** ([§8a](#8a-task-architecture-scan)) and **explore** ([§8b](#8b-task-explore)) came after; decompose comes later.
+**Problem:** ready tickets that nobody builds, and their PRs waiting for review. So v1 has two tasks, **implementer** and **automated review**, and a human reviews every PR into the default branch (a sub-PR into a spec's integration branch is merged on a review pass, [ADR 0002](adr/0002-sub-prs-merge-into-the-integration-branch.md)). An **architecture scan** ([§8a](#8a-task-architecture-scan)), **explore** ([§8b](#8b-task-explore)) and **decompose** ([§8c](#8c-task-decompose)), which slices a Building spec into sub-tickets, came after.
 
 **Standing constraints:**
 
@@ -144,8 +155,9 @@ target repo (private)                              factory repo (public)
 | `.github/workflows/review.yml` | Reusable workflow for the automated review task |
 | `.github/workflows/architecture-scan.yml`, `scripts/architecture-scan/` | Reusable workflow for the architecture scan task, with its gate and filing scripts ([§8a](#8a-task-architecture-scan)) |
 | `.github/workflows/explore.yml`, `scripts/explore/` | Reusable workflow for the explore task, with its writes check ([§8b](#8b-task-explore)) |
+| `scripts/decompose/` | The decompose task's filing script; the task runs as a job in `implementer.yml` ([§8c](#8c-task-decompose)) |
 | plugin root: `.claude-plugin/`, `skills/`, `system.md` | The `factory` Claude Code plugin ([§6](#6-task-instructions)) |
-| `src/`, `package.json` | TypeScript entrypoints, run with `tsx`: `src/implementer/main.ts`, `src/review/main.ts`, `src/architecture-scan/main.ts` and `src/explore/main.ts` drive the tasks, `src/agent-session.ts` is the one module that knows Sandcastle, `src/transcript.ts` turns the CLI's stream-json into the transcript array, and `scripts/setup-sandbox` installs the sandbox on the runner ([ADR 0001](adr/0001-sandboxed-agent-session-and-ts-entrypoint.md)) |
+| `src/`, `package.json` | TypeScript entrypoints, run with `tsx`: `src/implementer/main.ts`, `src/review/main.ts`, `src/architecture-scan/main.ts`, `src/explore/main.ts` and `src/decompose/main.ts` drive the tasks, `src/agent-session.ts` is the one module that knows Sandcastle, `src/transcript.ts` turns the CLI's stream-json into the transcript array, and `scripts/setup-sandbox` installs the sandbox on the runner ([ADR 0001](adr/0001-sandboxed-agent-session-and-ts-entrypoint.md)) |
 | `scripts/langfuse/` | `payloads` turns a run's transcript (the entrypoint's array of SDK messages, the shape `claude-code-action`'s `execution_file` had) into one trace's requests; `upload` sends them, best-effort ([§11](#11-observability)) |
 | `scripts/opt-in` | Converging opt-in, `--check` and `--opt-out` ([§12](#12-opting-a-target-repo-in)) |
 | `scripts/rotate-credentials` | Sets new secrets across every opted-in repo through `scripts/opt-in --rotate` ([§4](#4-identity-and-secrets)) |
@@ -203,12 +215,12 @@ Decided in [#9](https://github.com/the-kwisatz-haderach/sw-factory/issues/9) and
 | --- | --- | --- |
 | Triage | _(no `agent:` label)_ | anyone filing a ticket |
 | Exploring | `agent:explore` | an allowlisted actor, which is **the only human trigger for explore**: the factory judges whether the ticket has merit and is an easy call ([§8b](#8b-task-explore)) |
-| Building | `agent:spec` | an allowlisted actor, on a **spec**: the factory builds the whole spec, its sub-tickets on the spec's integration branch, into one PR ([#77](https://github.com/the-kwisatz-haderach/sw-factory/issues/77)). Opt-in creates the label and the sweep shows it; nothing triggers on it yet |
-| Ready | `agent:ready` | an allowlisted actor, which is **the only human trigger for the implementer**; or the workflow (`github-actions[bot]`) on a review fail or usage-limit re-queue, or on an explore finding that is an easy call |
-| In progress | `agent:in-progress` | the run's claim: it swaps out `agent:ready` (the implementer) or `agent:explore` (explore's batch) with `GITHUB_TOKEN` |
+| Building | `agent:spec` | an allowlisted actor, on a **spec**: the factory builds the whole spec, its sub-tickets on the spec's integration branch, into one PR ([#77](https://github.com/the-kwisatz-haderach/sw-factory/issues/77)). Opt-in creates the label and the sweep shows it. It starts the implementer: a spec with no sub-issues is decomposed ([§8c](#8c-task-decompose)), and its sub-tickets are built. Decompose puts a spec it sliced back here, and its usage-limit re-queue does too |
+| Ready | `agent:ready` | an allowlisted actor, which is **the only human trigger for the implementer**; or the workflow (`github-actions[bot]`) on a review fail or usage-limit re-queue, or on an explore finding that is an easy call; or decompose, on each sub-ticket it files, and the pick, on a Building spec's unlabelled sub-tickets |
+| In progress | `agent:in-progress` | the run's claim: it swaps out `agent:ready` (the implementer), `agent:spec` (a spec the implementer decomposes) or `agent:explore` (explore's batch) with `GITHUB_TOKEN` |
 | In review | `agent:in-review` | the workflow, when it opens or updates the PR |
-| Needs human | `agent:needs-human` | the workflow acting on a `needs-human` outcome (a question or a give-up), on a failed pre-flight, on a branch that changes `CLAUDE.md`'s `## Checks` section, or on the rework cap, always with a comment and the run link; or the architecture scan's filing step, on each **architecture candidate** it files ([§8a](#8a-task-architecture-scan)); or explore's posting step, on each finding that isn't an easy call, and its hand-back of an architecture candidate labelled `agent:explore` ([§8b](#8b-task-explore)) |
-| Failed | `agent:failed` | the failure follow-up job, when the run broke (timeout, cancel, crash, expired token, missing or malformed outcome file), with a comment and the run link |
+| Needs human | `agent:needs-human` | the workflow acting on a `needs-human` outcome (a question or a give-up), on a failed pre-flight, on a branch that changes `CLAUDE.md`'s `## Checks` section, or on the rework cap, always with a comment and the run link; or the architecture scan's filing step, on each **architecture candidate** it files ([§8a](#8a-task-architecture-scan)); or explore's posting step, on each finding that isn't an easy call, and its hand-back of an architecture candidate labelled `agent:explore` ([§8b](#8b-task-explore)); or decompose, on a spec it can't slice without guessing, with its question ([§8c](#8c-task-decompose)) |
+| Failed | `agent:failed` | the failure follow-up job, when the run broke (timeout, cancel, crash, expired token, missing or malformed outcome file, a tickets file decompose refused), with a comment and the run link |
 | Done | closed: merged, or closed as "not planned" | GitHub / owner |
 
 - **The way back in is always re-adding `agent:ready` on the ticket.** Comments alone never start a run, and each run reads the whole thread. Labels and comments on the PR never start an implementer run.
@@ -339,6 +351,7 @@ In order:
 2. **Pick** the ticket: the oldest `agent:ready` ticket, pull requests ignored, that is either a plain ticket or a **sub-ticket** on its spec's **frontier** (`src/implementer/pick.ts`, from a snapshot of every open issue). A Ready sub-ticket is skipped unless its spec is Building (`agent:spec`, open, in the same repo) and it has no open blocker (`issue_dependencies_summary.blocked_by` is 0: any close of a blocker, not planned included, resolves it). Built as a plain ticket, it would land on the default branch out of order. Plain tickets and frontier sub-tickets are ordered together by age. If nothing is buildable, exit. The chain step and the entrypoint's dry run ask the same module, so they always agree. It runs on bare Node 24, before the factory's packages are installed.
    - **Readying:** every answer also lists a Building spec's open sub-tickets that have no `agent:` label at all, and the step labels them `agent:ready` (`GITHUB_TOKEN`, so no run starts) before it acts on the pick, which already counts them Ready. A sub-ticket in Needs human, Failed or any other `agent:` state is left alone. So adding `agent:spec` readies the spec's sub-tickets, and the same run can build one.
    - **Base and PR target:** a build names both. A plain ticket's are the default branch. A sub-ticket's are its spec's **integration branch** `agent/spec-<s>` (ADR 0002); the step sets `SPEC`, `BASE_BRANCH` and `PR_BASE`.
+   - **Decompose:** a Building spec with no sub-issues, open or closed (`sub_issues_summary.total` is 0), comes ahead of every Ready ticket, the oldest first. The answer is *decompose spec N*: the step sets `DECOMPOSE` (not `SPEC`, which names a sub-ticket's spec), skips pre-flight, claims the spec at step 4 (`agent:spec` → `agent:in-progress`, in the same `Claim the ticket` step, so it counts in the daily cap) and does nothing else. The `decompose` job slices it ([§8c](#8c-task-decompose)).
 3. **Pre-flight:** without `CLAUDE.md` `## Checks` on the default branch, set `agent:needs-human` with a comment before any tokens are spent.
 4. **Claim:** swap `agent:ready` → `agent:in-progress` (`GITHUB_TOKEN`).
 5. **Set up:**
@@ -579,6 +592,45 @@ Decided in [#67](https://github.com/the-kwisatz-haderach/sw-factory/issues/67); 
 - A ticket that already moved on (its finding posted before the break, or a human moved or closed it) is left alone. `scripts/explore/after-failure` decides, from each claimed ticket's state and labels; `scripts/test/explore-after-failure.test.sh` covers it and pins the job's condition.
 - A **usage limit** is not a failure: the batch goes back to Exploring ([§10](#10-brakes)).
 
+## 8c. Task: decompose
+
+Decided in [#77](https://github.com/the-kwisatz-haderach/sw-factory/issues/77); built in [#83](https://github.com/the-kwisatz-haderach/sw-factory/issues/83). It has explore's shape ([ADR 0001](adr/0001-sandboxed-agent-session-and-ts-entrypoint.md)): a sandboxed session that can't reach GitHub writes a structured file, the entrypoint checks it whole and plans the writes, and a workflow step makes them. It slices a **Building** spec that has no sub-tickets into at most 12, with no human in between, so building starts straight after.
+
+### 1. What triggers it?
+
+- The implementer's pick ([§7](#7-task-implementer) step 2): a Building spec (`agent:spec`) with no sub-issues, open or closed, answers *decompose spec N*, ahead of every Ready ticket. So whatever starts an implementer run can start it: an allowlisted human adding `agent:spec` (the usual way), the 02:00 backstop, or chaining.
+- Nothing else. A spec with sub-issues is never decomposed again, whether the owner filed them with `/to-tickets` or an earlier decompose did: the pick builds them instead.
+
+### 2. What does it do, and which services does it read and write?
+
+- **Claim, in the implement job:** the pick step sets `DECOMPOSE` and the job outputs `spec` and `runs_today`; the `Claim the ticket` step swaps the spec's `agent:spec` for `agent:in-progress` (`GITHUB_TOKEN`). Pre-flight and every build step are skipped. The claim is in the step `runs-today` counts, so a decompose run counts in the daily cap.
+- **The `decompose` job** (`needs: implement`, `if` the job output `spec` is set, in `.github/workflows/implementer.yml`): the default branch with full history and no persisted credentials. The entrypoint, `src/decompose/main.ts`, reads the spec's whole thread (`scripts/ticket-thread`; an earlier "Not decomposed" question and the owner's answer included) and every other open ticket's number and title, with the job's `GITHUB_TOKEN`, and puts them in the prompt.
+- **Session:** `/factory:decompose` in `bwrap()` on Opus 5.5, with the factory plugin and `system.md`, the checkout read-only and only an output directory outside it writable; reading, read-only git and `Write` only (`src/decompose/session.ts`), no Skill tool, no sub-agents, no GitHub credentials. It reads the code, `GLOSSARY.md` and `docs/adr/`, and writes `tickets.json`: either `tickets`, each a `title`, a `body` (what to build and acceptance criteria) and `blockedBy` (1-based positions of earlier tickets), or `needsHuman`, one question with a recommended answer. It stops with `needsHuman` on the implementer's Stop rules rewritten for a spec (an open product decision, an ADR-worthy decision the spec doesn't make, a premise contradicting the code or an ADR, already done or duplicated) and when the spec needs more than 12 tickets ("split the spec").
+- **Plan, in the entrypoint:** `src/decompose/plan.ts` checks the file whole. More than 12 tickets, none, a blocker that isn't an earlier ticket (forward, self, out of range or repeated), a missing or empty title or body, a title longer than 256 characters or spanning lines, an unknown key, both or neither of `tickets` and `needsHuman`, or a file that isn't JSON each refuse every write, listing every problem, and fail the run. Otherwise it plans, in the file's order, each ticket with `## Parent #<spec>` above its body, then a comment on the spec ("Decomposed", listing the tickets) and the spec's move `agent:in-progress` → `agent:spec`; or, for `needsHuman`, no tickets, the question as a "Not decomposed" comment and the move → `agent:needs-human`. The plan goes to `$RUNNER_TEMP/decompose-plan.json`.
+- **Writes, in the workflow:** after the usage-limit check, `scripts/decompose/file` makes them with `GITHUB_TOKEN`, per ticket: create the issue (`POST /issues`, keeping its database id and number), make it a sub-issue of the spec (`POST /issues/<spec>/sub_issues`, `sub_issue_id`), add a `blocked_by` edge to each blocker (`POST /issues/<n>/dependencies/blocked_by`, `issue_id`, the blocker's database id), and label it `agent:ready` **last**, so the pick never sees a Ready ticket that isn't yet linked to its spec and blockers. Then the spec's comment and label move. The first refused write stops the rest. Its last line, the summary, is what the job summary and the trace read.
+- **Always:** the transcript artifact (`decompose-transcript-<attempt>`, which `scripts/run-report` reads), one Langfuse trace in the spec's session, and the job summary, by `scripts/run-record ... decompose` ([§11](#11-observability)).
+
+### 3. What does it trigger next?
+
+- **Building, straight away.** After a filing, or a hand-back, the job's chain step asks the pick again and `scripts/implementer/should-chain` decides as for the implementer (route `done` for a filing, `needs-human` for a hand-back): it dispatches the stub while the cap leaves room and the pick has a job. The filed tickets are Ready and the spec is Building, so the next run builds the frontier. A failed, cancelled or usage-limited run never chains.
+
+### 4. Where does a human re-enter?
+
+- A spec in Needs human carries decompose's question. The owner answers in the spec or a comment, then re-adds `agent:spec`: the next decompose reads the answer. Or the owner slices it by hand (`/to-tickets`) and re-adds `agent:spec`, and the pick builds those instead.
+- A spec in Failed: re-add `agent:spec`.
+- Filed sub-tickets are ordinary tickets from then on ([§7](#7-task-implementer)).
+
+### 5. What stops two runs doing the same work?
+
+- The claim: a spec being decomposed is `agent:in-progress`, not `agent:spec`, so no other pick decomposes it, and its sub-issues, once filed, keep any later pick from decomposing it again.
+- The `decompose` job joins the implement job's concurrency group, `factory-implementer`, so no other implementer run starts while the spec is sliced.
+
+### Failure behaviour
+
+- A run that breaks after the claim (a failed step, a timeout, a cancel, an expired token, a tickets file the plan refused, a write GitHub refused) lands in `report-decompose-failure` (`needs: [implement, decompose]`, `if: failure() || cancelled()` and a claimed spec, 5 min): the spec moves to `agent:failed` with a comment and the run link, saying to re-add `agent:spec` to retry.
+- A refused file files nothing. A write GitHub refuses mid-filing leaves what was filed before it: fully linked sub-tickets labelled `agent:ready`, and at most one created but not yet labelled. The spec, Failed, isn't Building, so the pick builds none of them. On a retry the spec has sub-issues, so the pick builds them rather than decomposing again, and readies the unlabelled one, which may lack some of its blocking edges: check it before re-adding `agent:spec`.
+- A **usage limit** is not a failure: nothing is filed, and the spec goes back to `agent:spec` with a comment, for the next backstop ([§10](#10-brakes)).
+
 ## 9. Bookkeeping jobs
 
 These aren't tasks: no agent runs in them. They live in the **factory repo**, whose public-repo minutes are free, and log counts only, because the repo is public.
@@ -606,11 +658,11 @@ Decided in [#19](https://github.com/the-kwisatz-haderach/sw-factory/issues/19), 
 | Backstop | daily, 02:00 UTC: implementer pickup, re-review of unruled SHAs, and an explore run when any ticket is Exploring |
 | Architecture scan | every other day, 03:00 UTC (`0 3 */2 * *`), plus a dispatch by hand; skipped while any architecture candidate is open; at most 2 candidates filed per scan; not counted in the daily cap |
 | Explore | on `agent:explore`, the 02:00 backstop and its own chaining; a batch of at most **5** Exploring tickets, oldest first; not counted in the daily cap |
-| Chaining | implementer: after `done` or `needs-human` only, and only if an `agent:ready` ticket remains and the cap isn't hit; explore: after a run that posted its findings, while an `agent:explore` ticket remains, by a dispatch with `task: explore`; review: after merging a sub-PR into its integration branch, by a dispatch with no inputs; never after a failed, cancelled or usage-limited run |
-| Daily cap | **4 implementer runs per target repo per UTC day**, counting every kind of run that claimed a ticket, explore runs aside, one constant (`DAILY_CAP`) in the reusable workflow; at the cap, exit before claiming |
+| Chaining | implementer: after `done` or `needs-human` only, and only if an `agent:ready` ticket or a spec to decompose remains and the cap isn't hit; decompose: the same, after filing (as `done`) or a hand-back (as `needs-human`); explore: after a run that posted its findings, while an `agent:explore` ticket remains, by a dispatch with `task: explore`; review: after merging a sub-PR into its integration branch, by a dispatch with no inputs; never after a failed, cancelled or usage-limited run |
+| Daily cap | **4 implementer runs per target repo per UTC day**, counting every kind of run that claimed a ticket or a spec (decompose runs included, by the implement job's claim step), explore runs aside, one constant (`DAILY_CAP`) in the reusable workflow; at the cap, exit before claiming |
 | Rework cap | 2 automatic rounds, then `agent:needs-human` |
-| Timeouts | implementer job **45** min (Claude step 40); review job **15** min (Claude step 12); architecture scan job **20** min (agent step 18, session aborted at 17); explore job **20** min (agent step 18, session aborted at 17); bookkeeping and follow-up jobs **5** min; no `--max-turns` |
-| Retry of `agent:failed` | **none automatic**; the owner re-adds `agent:ready` (`agent:explore` for an explore run) |
+| Timeouts | implementer job **45** min (Claude step 40); review job **15** min (Claude step 12); architecture scan job **20** min (agent step 18, session aborted at 17); explore job **20** min (agent step 18, session aborted at 17); decompose job **30** min (agent step 28, session aborted at 27); bookkeeping and follow-up jobs **5** min; no `--max-turns` |
+| Retry of `agent:failed` | **none automatic**; the owner re-adds `agent:ready` (`agent:explore` for an explore run, `agent:spec` for a decompose run) |
 | Budget | **no card on file**, so private-repo Actions minutes hard-stop at the free ~2,000/month (shared with the target repos' own CI); Claude usage credits off; no `ANTHROPIC_API_KEY` anywhere; Langfuse Hobby with no card |
 
 - The Claude step timeouts are shorter than the job timeouts, so the `if: always()` telemetry steps still run.
@@ -629,6 +681,7 @@ Decided in [#19](https://github.com/the-kwisatz-haderach/sw-factory/issues/19), 
 - **Review:** `factory/review` `error`, "usage limit".
 - **Architecture scan:** nothing filed, a red run whose summary says "usage limit"; the next scheduled scan is the retry.
 - **Explore:** nothing posted; each claimed ticket still `agent:in-progress` goes back to `agent:explore`, never `agent:failed`, with a comment, "usage limit hit; put back in Exploring", and the run link; no chaining. The 02:00 backstop explores them again.
+- **Decompose:** nothing filed; the spec goes from `agent:in-progress` back to `agent:spec`, never `agent:failed`, with a comment, "usage limit hit, re-queued for the next backstop", and the run link; no chaining. The 02:00 backstop decomposes it again.
 - **Built ([#32](https://github.com/the-kwisatz-haderach/sw-factory/issues/32)):** a `Check for the usage limit` step after each agent step runs `scripts/usage-limited` on the execution file and, on a match, fails the job, so nothing after it pushes, posts a verdict or chains. The implementer's `report-failure` then re-queues instead of failing, and so does explore's (to `agent:explore`); the review's `report-failure` job sets the `error` status, "usage limit hit". The shape matched is in [§13](#13-verify-while-building) item 7.
 - Backoff needs no shared state. `GITHUB_TOKEN` label writes start no runs, so the work waits for the next daily backstop. During a weekly-limit stretch, each daily attempt costs ~1–2 min.
 
@@ -750,6 +803,8 @@ These are assumptions to prove or disprove early. Each one names its fallback wh
 | 24 | A target repo's own `improve-codebase-architecture` skill doesn't replace the factory's in the scan: the task skill calls the Skill tool with the `factory:`-namespaced name, which resolves to the plugin's copy even when the repo has a same-name skill. **Partly answered (runs 47061713899 and 47063174668 on the test target repo):** the Skill call named `factory:improve-codebase-architecture` and loaded the plugin's copy. The test target repo has no skill of that name, so the override case itself is untried. To answer: on the first live scan of a target repo with its own `improve-codebase-architecture`, check the same in the transcript | rename the factory's copy so no target repo skill can share its name | [#49](https://github.com/the-kwisatz-haderach/sw-factory/issues/49) |
 | 25 | The `task` dispatch split ([#68](https://github.com/the-kwisatz-haderach/sw-factory/issues/68)): a stub dispatch with `task: explore` starts neither the implementer (whose chaining is an input-less dispatch by `github-actions[bot]`) nor the architecture scan (an input-less dispatch by a human), and the two jobs' concurrency groups give it a group of its own run, so it takes neither's pending slot. `scripts/test/architecture-scan-routing-contract.test.sh` pins the expressions; that GitHub evaluates `github.event.inputs.task != 'explore'` as intended, an unset input included, is untried until a live run of each kind | test the input with `!contains(...)` or a separate `explore` input instead | [#67](https://github.com/the-kwisatz-haderach/sw-factory/issues/67) |
 | 26 | A ticket explore moves to `agent:ready` with `GITHUB_TOKEN` starts no implementer run: `GITHUB_TOKEN`'s events start no workflow run, as item 23 found for filed issues, so the ticket waits for the implementer's chaining or the 02:00 backstop ([#69](https://github.com/the-kwisatz-haderach/sw-factory/issues/69)). Untried: to answer, on the first live explore run with an easy call, check that no `issues` run of the stub follows the move | (none needed for correctness; document the no-op runs if one starts, since the implementer would then take the ticket at once) | [#67](https://github.com/the-kwisatz-haderach/sw-factory/issues/67) |
+| 27 | Decompose's filing writes ([#83](https://github.com/the-kwisatz-haderach/sw-factory/issues/83)), as `scripts/decompose/file` makes them with `GITHUB_TOKEN` (`issues: write`): `POST /repos/{o}/{r}/issues` with a JSON `{title, body}` returns the database `id` and the `number`; `POST /issues/{spec}/sub_issues -F sub_issue_id=<id>` and `POST /issues/{n}/dependencies/blocked_by -F issue_id=<id>` take the database id (not the number or node id) as an integer. The read paths (`sub_issues_summary`, `issue_dependencies_summary`, the sub-issue and blocker lists) were checked on this repo; the two POST paths and their field names come from GitHub's docs and are untried, as is whether `GITHUB_TOKEN` may write them. To answer: in a scratch repo, then on the first live decompose run, check the sub-issues and edges in GitHub's UI | fix the paths or fields in `file` and its test; if `GITHUB_TOKEN` can't write them, use the `claude[bot]` token the implementer mints | [#77](https://github.com/the-kwisatz-haderach/sw-factory/issues/77) |
+| 28 | The `decompose` job joins the implement job's concurrency group, `factory-implementer`, in the same run, after the implement job has released it. Assumed: it queues behind a running implementer run and holds the group while it runs. Also assumed: the group's one pending slot behaves as for runs, so a pending `decompose` job is replaced (cancelled) by a newer pending implement job, and the reverse; a cancelled pending `decompose` job lands in `report-decompose-failure`, so the spec goes to Failed and is retried by re-adding `agent:spec`, and a cancelled pending implement job had claimed nothing. That window is the seconds between the implement job ending and the `decompose` job taking the group. Untried | fold the decompose session into the implement job, with the job's timeout cut to 30 min on that path by a separate workflow, or give decompose its own group and accept a build run alongside it | [#77](https://github.com/the-kwisatz-haderach/sw-factory/issues/77) |
 
 **Calibrate after the first week of traced runs:**
 

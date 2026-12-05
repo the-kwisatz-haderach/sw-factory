@@ -41,6 +41,10 @@ writes_by_design() {
     # comments and label moves, apply makes them, the same way for all three
     # of explore's write steps.
     scripts/explore/apply) ;;
+    # A thin wrapper: src/decompose/plan.ts decides the sub-tickets, their
+    # edges and the spec's move, file makes them. Its creates and links need
+    # each created issue's database id, so they can't be decided up front.
+    scripts/decompose/file) ;;
     # The implementer's integration branch: its one write is the branch,
     # made only when a read finds none.
     scripts/implementer/integration-branch) ;;
