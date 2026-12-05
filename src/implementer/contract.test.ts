@@ -15,6 +15,7 @@ const workflow = readFileSync(resolve(root, ".github/workflows/implementer.yml")
 const entrypoint = readFileSync(resolve(root, "src/implementer/main.ts"), "utf8");
 const shouldChain = readFileSync(resolve(root, "scripts/implementer/should-chain"), "utf8");
 const chainScript = readFileSync(resolve(root, "scripts/implementer/chain"), "utf8");
+const runRecord = readFileSync(resolve(root, "scripts/run-record"), "utf8");
 
 test("the skill writes the PR body and the outcome file to the output directory", () => {
   assert.equal(OUT_DIR, ".factory-out");
@@ -75,6 +76,15 @@ test("every route the workflow and should-chain act on is one the route module r
   // A failed run exits the step, so no route output is ever `failed`.
   assert.deepEqual([...inWorkflow].sort(), routes.filter((r) => r !== "failed").sort());
   assert.deepEqual([...inChain].sort(), routes.filter((r) => r !== "failed").sort());
+});
+
+test("run-record reads and words every route the route module returns", () => {
+  const routes: readonly string[] = ROUTES;
+  const read = /case "\$\{ROUTE:-\}" in ([^)]*)\) end="\$ROUTE" ;; esac/.exec(runRecord)?.[1]?.split("|");
+  assert.deepEqual(read?.sort(), routes.filter((r) => r !== "failed").sort());
+  // Each has its own Outcome line, `failed` and the usage limit included.
+  const worded = [...runRecord.matchAll(/^ {4}implementer:([a-z-]+)\) /gm)].map((m) => m[1]);
+  assert.deepEqual(worded.sort(), [...routes, "usage-limited"].sort());
 });
 
 test("the pick step and the chain script pick with the same module, from every open issue", () => {
