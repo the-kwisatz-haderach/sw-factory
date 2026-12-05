@@ -13,8 +13,24 @@ A repository the factory builds software in, after the repo has explicitly opted
 _Avoid_: project repo, client repo, downstream repo, consumer repo
 
 **Ticket state**:
-Where a ticket stands in the factory's flow, exactly one at a time: Triage (not yet handed to the factory), Exploring (handed to the factory to judge whether it has merit and is an easy call), Ready (handed to the factory), In progress (a run has claimed it), In review (its PR waits for review), Needs human (waiting on purpose for a human to change or decide something first: an agent's question or give-up, a run the factory can't start or judge as things stand, or a proposal the factory filed that needs a human's decisions before it can be Ready), Failed (a run broke while working on it), Done.
+Where a ticket stands in the factory's flow, exactly one at a time: Triage (not yet handed to the factory), Exploring (handed to the factory to judge whether it has merit and is an easy call), Building (a spec handed to the factory to build in full), Ready (handed to the factory), In progress (a run has claimed it), In review (its PR waits for review), Needs human (waiting on purpose for a human to change or decide something first: an agent's question or give-up, a run the factory can't start or judge as things stand, or a proposal the factory filed that needs a human's decisions before it can be Ready), Failed (a run broke while working on it), Done.
 _Avoid_: status, stage, column
+
+**Spec**:
+A ticket, written by a human, that describes a whole feature too big for one PR. The factory builds it as a set of sub-tickets and delivers it as one PR.
+_Avoid_: epic, PRD, parent ticket, plan
+
+**Sub-ticket**:
+A ticket that is one slice of a spec, built on its own, and blocked by none or more other sub-tickets of the same spec. A human or the factory may file them.
+_Avoid_: child ticket, subtask, slice
+
+**Frontier**:
+The open sub-tickets of a spec whose blockers are all closed: the ones that can be built now.
+_Avoid_: queue, unblocked set, next tickets
+
+**Integration branch**:
+The one branch a spec's sub-tickets are merged into, which becomes the spec's PR once every sub-ticket is closed.
+_Avoid_: feature branch, spec branch, epic branch
 
 **Ticket class**:
 What kind of work an implementer run takes a ticket to be: a bug fix, a behaviour change, a refactor, or docs or config. It fixes which factory skills the run uses and what the PR's evidence must show. A ticket that fits no class isn't actionable.
