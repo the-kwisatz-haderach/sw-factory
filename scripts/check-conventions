@@ -19,6 +19,12 @@
 # - a table row right after a blank line starts a new table, so the next line
 #   is a header separator (`|---|`). Otherwise a blank line has split a table,
 #   and the rows after it render as loose text. Code fences are skipped.
+# Factory names (the names registry, names.json; `name_shapes` lists the
+# families covered):
+# - a script outside scripts/test/, or a TypeScript source that isn't a
+#   *.test.ts, spells no name outside a comment line: it reads it from the
+#   registry, and the violation names the key to read.
+# - a workflow (.github/workflows/, templates/) spells only registered names.
 # Exits 1 if anything is named.
 set -euo pipefail
 root="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
@@ -149,5 +155,54 @@ while IFS= read -r f; do
     name "$f:$line" "table row after a blank line with no header separator under it: a blank line splits the table"
   done < <(split_tables "$f")
 done < <({ find . -maxdepth 1 -name '*.md'; find docs skills -name '*.md' 2>/dev/null; } | sed 's|^\./||' | sort)
+
+# name_shapes: each family of factory names the rule covers, with the shape
+# of a literal of that family (an ERE) and what to call one. #89 (labels) and
+# #90 (routes) add theirs here and to names.json.
+name_shapes='branches	agent/[a-z]+-	branch prefix'
+
+# literals <file> <ere> <skip-comments>: prints `<line>\t<literal>` for each
+# literal of the shape in the file, once a line, skipping comment lines
+# (`#`, `//`, `/*`, ` *`) if asked.
+literals() {
+  awk -v re="$2" -v skip="$3" '
+    skip && /^[[:space:]]*(#|\/\/|\/\*|\*)/ { next }
+    { split("", seen); s = $0; while (match(s, re)) { l = substr(s, RSTART, RLENGTH); if (!(l in seen)) print FNR "\t" l; seen[l]; s = substr(s, RSTART + RLENGTH) } }
+  ' "$1"
+}
+
+# The registry's own names, `<name>\t<family>.<key>`, of the tree checked.
+self="$(cd "$(dirname "$0")" && pwd)"
+registered() {
+  [ -f names.json ] || return 0
+  jq -r -L "$self" --arg family "$1" 'include "names"; family_entries($family) | "\(.name)\t\(.key)"' names.json
+}
+
+# Scripts and TypeScript sources, outside tests, spell no factory name: they
+# read it from the registry (scripts/names, scripts/names.jq, src/names.ts),
+# so a name changes in one place. Comment lines are prose and may name one.
+# Workflows must spell some (an `if:` gate can't call a script), so there
+# every literal of a name's shape must be a registered name: a misspelled gate
+# would never fire. Tests, docs, skills and names.json itself are exempt.
+while IFS=$'\t' read -r family shape noun; do
+  known="$(registered "$family")"
+  key_of() { awk -F'\t' -v n="$1" '$1 == n { print $2; exit }' <<< "$known"; }
+  while IFS= read -r f; do
+    case "$f" in src/*) helper=src/names.ts ;; *.jq) helper=scripts/names.jq ;; *) helper=scripts/names ;; esac
+    while IFS=$'\t' read -r line literal; do
+      key="$(key_of "$literal")"
+      if [ -n "$key" ]; then
+        name "$f:$line" "spells the $noun '$literal'; read it from the registry as $key ($helper)"
+      else
+        name "$f:$line" "spells the $noun '$literal', which isn't registered; add it to names.json and read it from there"
+      fi
+    done < <(literals "$f" "$shape" 1)
+  done < <({ find scripts -type f ! -path 'scripts/test/*'; find src -type f -name '*.ts' ! -name '*.test.ts' 2>/dev/null; } | sort)
+  while IFS= read -r f; do
+    while IFS=$'\t' read -r line literal; do
+      [ -n "$(key_of "$literal")" ] || name "$f:$line" "the $noun '$literal' isn't registered in names.json"
+    done < <(literals "$f" "$shape" 0)
+  done < <(find .github/workflows templates -type f \( -name '*.yml' -o -name '*.yaml' \) 2>/dev/null | sort)
+done <<< "$name_shapes"
 
 [ "$violations" -eq 0 ]

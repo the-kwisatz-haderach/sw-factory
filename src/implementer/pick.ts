@@ -2,6 +2,7 @@
 // run does, decided from a snapshot of the repo's open issues. The pick step
 // and the chain step in implementer.yml, and the entrypoint's dry run, all
 // ask this module, so they always agree.
+import { branches } from "../names.ts";
 
 export const READY_LABEL = "agent:ready";
 /** A spec in Building: the factory builds its sub-tickets. */
@@ -60,7 +61,7 @@ export type Pick = Job & {
 };
 
 /** A Building spec's integration branch: its sub-tickets' base and PR target. */
-export const integrationBranch = (spec: number) => `agent/spec-${spec}`;
+export const integrationBranch = (spec: number) => `${branches.spec}${spec}`;
 
 /** What the pick reads of an open issue. */
 interface OpenIssue {

@@ -245,7 +245,7 @@ jobs:
               exit 0 ;;
             build)
               ticket="$(jq -r '.ticket' <<< "$decision")"
-              branch="agent/issue-$ticket"
+              branch="$("$FACTORY/scripts/names" branches.issue)$ticket"
               queue=agent:ready
               echo "SPEC=$(jq -r '.spec // empty' <<< "$decision")" >> "$GITHUB_ENV" ;;
             # The spec is the run's ticket, on its integration branch.

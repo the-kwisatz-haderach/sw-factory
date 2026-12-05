@@ -4,16 +4,19 @@
 # the implementer's PR body must say), else the <n> of an `agent/issue-<n>`
 # branch, or of a spec's `agent/spec-<n>` integration branch, so an
 # owner-edited body still reviews against its ticket. Exits 1 if neither
-# names one. The prefixes are agent-branch.jq's (a contract test pins them).
+# names one. The prefixes are the registry's branch prefixes (scripts/names).
 set -euo pipefail
 body="$1" branch="$2"
+here="$(cd "$(dirname "$0")" && pwd)"
 if [ -f "$body" ]; then
   n="$(grep -Eio '(^|[^[:alnum:]_])closes #[0-9]+' "$body" | head -n1 | grep -Eo '[0-9]+$' || true)"
   if [ -n "$n" ]; then echo "$n"; exit 0; fi
 fi
-case "$branch" in
-  agent/issue-*[!0-9]*|agent/issue-|agent/spec-*[!0-9]*|agent/spec-) exit 1 ;;
-  agent/issue-*) echo "${branch#agent/issue-}" ;;
-  agent/spec-*) echo "${branch#agent/spec-}" ;;
-  *) exit 1 ;;
-esac
+prefixes="$("$here/../names" branches)"
+while IFS= read -r prefix; do
+  [[ "$branch" == "$prefix"* ]] || continue
+  n="${branch#"$prefix"}"
+  [[ "$n" =~ ^[0-9]+$ ]] || exit 1
+  echo "$n"; exit 0
+done <<< "$prefixes"
+exit 1

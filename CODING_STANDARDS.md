@@ -1,6 +1,6 @@
 # Coding standards
 
-Read during review. The mechanical rules (shebangs, usage headers, strict mode, test-file shape, skill names and invocation, markdown tables split by a blank line) are enforced by `scripts/check-conventions`; shellcheck and actionlint cover the rest of what a tool can see. This file holds the judgement calls.
+Read during review. The mechanical rules (shebangs, usage headers, strict mode, test-file shape, skill names and invocation, markdown tables split by a blank line, factory names spelled outside the names registry `names.json`) are enforced by `scripts/check-conventions`; shellcheck and actionlint cover the rest of what a tool can see. This file holds the judgement calls.
 
 ## Scripts
 
