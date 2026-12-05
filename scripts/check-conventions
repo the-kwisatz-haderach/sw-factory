@@ -25,6 +25,16 @@
 #   *.test.ts, spells no name outside a comment line: it reads it from the
 #   registry, and the violation names the key to read.
 # - a workflow (.github/workflows/, templates/) spells only registered names.
+# Routes (`done`, `needs-human`…) are common words, also used as outcomes,
+# scores and review decisions, so a route counts as spelled only in a route
+# position: an arm of a `case` whose subject names `route`/`ROUTE`, or the
+# value compared with or given to one (`$ROUTE = x`, `.route == 'x'`,
+# `route: "x"`). That keys on the subject, so it names every route list and
+# gate on a route and nothing else; prose, `echo done` or `case "$outcome"`
+# pass. A word there the registry has no route for (the route module's
+# `failed`) isn't a factory name, so only a workflow, where it'd be a gate
+# that never fires, names one. A contract test still checks each route is
+# acted on (src/implementer/contract.test.ts): the rule can't see a missing one.
 # Exits 1 if anything is named.
 set -euo pipefail
 root="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
@@ -159,15 +169,52 @@ done < <({ find . -maxdepth 1 -name '*.md'; find docs skills -name '*.md' 2>/dev
 # name_shapes: each family of factory names the rule covers, with the shape
 # of a literal of that family (an ERE) and what to call one. #89 (labels) and
 # #90 (routes) add theirs here and to names.json.
-name_shapes='branches	agent/[a-z]+-	branch prefix'
+name_shapes='branches	agent/[a-z]+-	branch prefix
+routes	route-position	route'
 
 # literals <file> <ere> <skip-comments>: prints `<line>\t<literal>` for each
 # literal of the shape in the file, once a line, skipping comment lines
-# (`#`, `//`, `/*`, ` *`) if asked.
+# (`#`, `//`, `/*`, ` *`) if asked. The shape `route-position` is
+# route_literals'.
 literals() {
+  [ "$2" != route-position ] || { route_literals "$1"; return; }
   awk -v re="$2" -v skip="$3" '
     skip && /^[[:space:]]*(#|\/\/|\/\*|\*)/ { next }
     { split("", seen); s = $0; while (match(s, re)) { l = substr(s, RSTART, RLENGTH); if (!(l in seen)) print FNR "\t" l; seen[l]; s = substr(s, RSTART + RLENGTH) } }
+  ' "$1"
+}
+
+# route_literals <file>: prints `<line>\t<word>` for each word in a route
+# position, once a line, skipping comment lines: an arm of a `case` on a
+# route (its subject names `route` or `ROUTE`), or the right side of a
+# comparison or assignment with one (`$ROUTE = x`, `.route == 'x'`,
+# `route: "x"`, `route=x`).
+route_literals() {
+  awk '
+    function emit(w) { if (!(w in seen)) print FNR "\t" w; seen[w] }
+    function arm(s,   n, alts, i) {
+      if (!match(s, /^[[:space:]]*\(?[^()[:space:]]+\)/)) return
+      n = split(substr(s, 1, RLENGTH - 1), alts, "|")
+      for (i = 1; i <= n; i++) { sub(/^[[:space:](]+/, "", alts[i]); if (alts[i] ~ /^[a-z][a-z-]*$/) emit(alts[i]) }
+    }
+    BEGIN {
+      q = "[\"\047`]"
+      subject = "(^|[^[:alnum:]_])(route|ROUTE)([^[:alnum:]_]|$)"
+      compared = "(^|[^[:alnum:]_-])(route|ROUTE)(:-[^}]*)?}?" q "?[[:space:]]*(!==?|===?|:|=)[[:space:]]*" q "?[a-z][a-z-]*"
+    }
+    /^[[:space:]]*(#|\/\/|\/\*|\*)/ { next }
+    { split("", seen); opened = 0 }
+    match($0, /(^|[^[:alnum:]_])case[[:space:]].*[[:space:]]in([[:space:]]|$)/) {
+      opened = 1
+      if (depth) depth++
+      else if (substr($0, RSTART, RLENGTH) ~ subject) { depth = 1; arm(substr($0, RSTART + RLENGTH)) }
+    }
+    depth == 1 && !opened { arm($0) }
+    {
+      s = $0
+      while (match(s, compared)) { m = substr(s, RSTART, RLENGTH); match(m, /[a-z][a-z-]*$/); emit(substr(m, RSTART)); s = substr(s, RSTART + RLENGTH) }
+    }
+    depth && /(^|[^[:alnum:]_])esac([^[:alnum:]_]|$)/ { depth-- }
   ' "$1"
 }
 
@@ -193,7 +240,7 @@ while IFS=$'\t' read -r family shape noun; do
       key="$(key_of "$literal")"
       if [ -n "$key" ]; then
         name "$f:$line" "spells the $noun '$literal'; read it from the registry as $key ($helper)"
-      else
+      elif [ "$family" != routes ]; then
         name "$f:$line" "spells the $noun '$literal', which isn't registered; add it to names.json and read it from there"
       fi
     done < <(literals "$f" "$shape" 1)

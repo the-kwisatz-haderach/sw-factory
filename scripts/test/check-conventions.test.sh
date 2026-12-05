@@ -228,4 +228,53 @@ put src/task/pick.test.ts 'assert.equal(integrationBranch(4), "agent/spec-4");'
 expect_status "test files, and the registry itself, may spell a prefix" 0 "$check" "$tmp"
 rm "$tmp/scripts/test/branch.test.sh" "$tmp/src/task/pick.test.ts"
 
+# Routes are common words, so a route is a literal only in a route position:
+# a case arm on a route, or a comparison with one.
+printf '{"branches": {"issue": "agent/issue-"}, "routes": {"done": "done", "needsHuman": "needs-human"}}\n' > "$tmp/names.json"
+writer scripts/task/chain 'case "$route" in
+  done|needs-human) echo yes ;;
+esac'
+expect_output "a stray route list in a script is named, each route with its key" \
+  "$(printf '%s\n' \
+    "scripts/task/chain:5: spells the route 'done'; read it from the registry as routes.done (scripts/names)" \
+    "scripts/task/chain:5: spells the route 'needs-human'; read it from the registry as routes.needsHuman (scripts/names)")" \
+  "$check" "$tmp"
+writer scripts/task/chain 'grep -qxF -- "$route" <<< "$("$here/../names" routes)" && echo yes'
+expect_status "the same script reading the routes through the helper passes" 0 "$check" "$tmp"
+writer scripts/task/chain '# Chains after done or needs-human.
+case "$outcome" in
+  done|needs-human) echo "the run is done" ;;
+esac
+for f in *; do echo "$f"; done
+[ "$decision" = "needs-human" ] && echo done'
+expect_status "prose, and the same words off a route, pass" 0 "$check" "$tmp"
+writer scripts/task/chain 'if [ "${ROUTE:-}" = "needs-human" ]; then echo yes; fi
+case "$route" in failed) exit 1 ;; esac'
+expect_output "a comparison with a route is named; a word the registry has no route for isn't" \
+  "scripts/task/chain:4: spells the route 'needs-human'; read it from the registry as routes.needsHuman (scripts/names)" \
+  "$check" "$tmp"
+rm "$tmp/scripts/task/chain"
+
+put src/task/route.ts 'if (broken) return { route: "failed" };
+return { route: "done", problems: [] };'
+expect_output "a route literal in a TypeScript source is named" \
+  "src/task/route.ts:2: spells the route 'done'; read it from the registry as routes.done (src/names.ts)" \
+  "$check" "$tmp"
+rm "$tmp/src/task/route.ts"
+
+put .github/workflows/implementer.yml "jobs:
+  implement:
+    steps:
+      - if: steps.outcome.outputs.route == 'done' || steps.outcome.outputs.route == 'needs-human'
+        run: if [ \"\$ROUTE\" = needs-human ]; then echo done; fi"
+expect_status "registered routes in a workflow pass" 0 "$check" "$tmp"
+put .github/workflows/implementer.yml "jobs:
+  implement:
+    steps:
+      - if: steps.outcome.outputs.route == 'needs-humans'"
+expect_output "an unregistered route in a workflow is named" \
+  ".github/workflows/implementer.yml:4: the route 'needs-humans' isn't registered in names.json" \
+  "$check" "$tmp"
+rm "$tmp/.github/workflows/implementer.yml"
+
 finish

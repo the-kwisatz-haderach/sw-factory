@@ -94,15 +94,15 @@ read_ending() {
   # Filed sub-tickets, or a spec handed back, stay so, whatever broke after.
   # scripts/decompose/route reads which from the filing's summary line.
   if [ "$task" = "decompose" ] && [ "${FILE_OUTCOME:-}" = "success" ]; then
-    case "$("$here/decompose/route" "$decomposed" 2> /dev/null)" in
-      done) end=filed; return ;;
-      needs-human) end=needs-human; return ;;
-    esac
+    local filing
+    filing="$("$here/decompose/route" "$decomposed" 2> /dev/null)" || true
+    if [ "$filing" = "$("$here/names" routes.done)" ]; then end=filed; return; fi
+    if [ "$filing" = "$("$here/names" routes.needsHuman)" ]; then end=needs-human; return; fi
   fi
   if [ "${JOB_STATUS:-}" != "success" ]; then return; fi
   case "$task" in
     implementer)
-      case "${ROUTE:-}" in done|needs-human|checks-changed|merge-conflict) end="$ROUTE" ;; esac
+      if grep -qxF -- "${ROUTE:-}" <<< "$("$here/names" routes)"; then end="$ROUTE"; fi
       ;;
     review)
       local desc="$temp/run-record-description.txt" verdict
@@ -117,9 +117,11 @@ read_ending() {
 score() {
   case "$end" in
     usage-limited|failed|needs-human) echo "$end" ;;
-    checks-changed|merge-conflict) echo "needs-human" ;;
     done|filed|applied|handed-back) echo "done" ;;
     pass|fail) echo "done $end" ;;
+    # Every other ending is a route that hands back to a human, as
+    # checks-changed and merge-conflict do.
+    *) echo "needs-human" ;;
   esac
 }
 

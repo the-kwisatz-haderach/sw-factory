@@ -13,3 +13,17 @@ export interface BranchPrefixes {
 }
 
 export const branches: BranchPrefixes = registry.branches;
+
+/** The routes of a run the agent ended on purpose (GLOSSARY: Route). */
+export interface Routes {
+  /** The work is pushed and the PR opened or continued. */
+  readonly done: string;
+  /** The agent handed the ticket back with a question or give-up reason. */
+  readonly needsHuman: string;
+  /** A hand-back: the PR changes `CLAUDE.md`'s `## Checks` section. */
+  readonly checksChanged: string;
+  /** A hand-back: a finishing run couldn't merge the default branch in. */
+  readonly mergeConflict: string;
+}
+
+export const routes: Routes = registry.routes;
