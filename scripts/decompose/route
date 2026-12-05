@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Usage: route <decomposed.txt>
+# The route of a decompose run that got through its filing step
+# (docs/factory-design.md §8c), read from the summary line
+# scripts/decompose/file prints last, which the step saves to
+# <decomposed.txt>. The line's first word is the contract: `Filed` (it filed
+# sub-tickets) prints `done`, `Handed` (it handed the spec back) prints
+# `needs-human`. run-record and the chain step both read the route here, so
+# they agree. Exits 1 on any other line, or none.
+set -euo pipefail
+summary="${1:?usage: route <decomposed.txt>}"
+first="$(head -n1 "$summary" 2> /dev/null || true)"
+case "${first%% *}" in
+  Filed) echo "done" ;;
+  Handed) echo needs-human ;;
+  *) echo "Not a decompose filing's summary line: '$first'." >&2; exit 1 ;;
+esac

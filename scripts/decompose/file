@@ -8,7 +8,9 @@
 # that ticket's database id, and labels it `agent:ready` last, so the pick
 # never sees a Ready ticket before its parent link and blockers exist. Then
 # it posts the comment on the spec and moves the spec's label. Prints each
-# ticket as it is filed, the spec's move and, last, a one-line summary.
+# ticket as it is filed, the spec's move and, last, a one-line summary
+# whose first word, `Filed` or `Handed`, scripts/decompose/route reads as
+# the run's route (a contract, tested in scripts/test/decompose-route.test.sh).
 # The plan decides; this only writes. Exits 2 on a plan that isn't one,
 # before any write, and 1 at the first write GitHub refuses, leaving the
 # rest unwritten.

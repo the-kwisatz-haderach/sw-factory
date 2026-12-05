@@ -408,6 +408,9 @@ expect_output "decompose trace: filed is done, in the spec's session" \
   attrs decompose
 DECOMPOSED='Handed spec #40 back to Needs human; filed nothing.'
 expect_output "decompose trace: a hand-back is needs-human" '"needs-human"' attrs decompose .outcome
+# The route is scripts/decompose/route's: a line the filing never writes fails closed.
+DECOMPOSED='Did something else.'
+expect_output "decompose trace: a summary line the filing never writes is failed" '"failed"' attrs decompose .outcome
 DECOMPOSED=''
 FACTS=("${decompose[@]}" JOB_STATUS=failure FILE_OUTCOME=skipped)
 expect_output "decompose trace: a broken run" '"failed"' attrs decompose .outcome

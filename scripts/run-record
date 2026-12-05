@@ -92,9 +92,12 @@ read_ending() {
     end=handed-back; return
   fi
   # Filed sub-tickets, or a spec handed back, stay so, whatever broke after.
-  if [ "$task" = "decompose" ] && [ "${FILE_OUTCOME:-}" = "success" ] && [ -s "$decomposed" ]; then
-    if grep -q '^Handed' "$decomposed"; then end=needs-human; else end=filed; fi
-    return
+  # scripts/decompose/route reads which from the filing's summary line.
+  if [ "$task" = "decompose" ] && [ "${FILE_OUTCOME:-}" = "success" ]; then
+    case "$("$here/decompose/route" "$decomposed" 2> /dev/null)" in
+      done) end=filed; return ;;
+      needs-human) end=needs-human; return ;;
+    esac
   fi
   if [ "${JOB_STATUS:-}" != "success" ]; then return; fi
   case "$task" in
