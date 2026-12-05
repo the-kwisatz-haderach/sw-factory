@@ -14,6 +14,8 @@ export interface Snapshot {
   readonly issues: readonly unknown[];
   /** The repo's default branch: a plain ticket's base and PR target. */
   readonly defaultBranch: string;
+  /** Every open PR, as GET /repos/{owner}/{repo}/pulls lists them: a spec's own PR stops it being finished again. */
+  readonly openPrs: readonly unknown[];
 }
 
 /** What the run does. */
@@ -27,6 +29,26 @@ export type Job =
       readonly base: string;
       /** The branch its PR merges into. */
       readonly prTarget: string;
+    }
+  | {
+      /**
+       * Deliver a spec whose sub-tickets are all closed as one PR: its
+       * integration branch, with the default branch merged in, into the
+       * default branch. Also a spec sent back by review, which continues
+       * its PR.
+       */
+      readonly action: "finish";
+      readonly spec: number;
+      /** The spec's integration branch, which the run works on and pushes. */
+      readonly base: string;
+      /** The default branch. */
+      readonly prTarget: string;
+      /**
+       * The label the run claims the spec from, and puts back if it hits the
+       * usage limit: `agent:spec` for a Building spec, `agent:ready` for one
+       * sent back by review.
+       */
+      readonly queue: typeof SPEC_LABEL | typeof READY_LABEL;
     }
   | { readonly action: "nothing" };
 
@@ -49,6 +71,8 @@ interface OpenIssue {
   readonly openBlockers: number;
   readonly createdAt: string;
   readonly labels: readonly string[];
+  /** It has sub-issues, and every one is closed: a spec ready to finish, if Building. */
+  readonly subIssuesAllClosed: boolean;
 }
 
 export function pick(snapshot: Snapshot): Pick {
@@ -64,6 +88,21 @@ export function pick(snapshot: Snapshot): Pick {
   // it is. The pick counts them Ready already, so it agrees with the
   // writes the workflow makes before the job.
   const readied = tickets.filter((t) => specOf(t) !== undefined && !t.labels.some((l) => l.startsWith(AGENT_PREFIX)));
+  const writes = readied.map((t) => t.number);
+  const byAge = (a: OpenIssue, b: OpenIssue) => a.createdAt.localeCompare(b.createdAt) || a.number - b.number;
+  const finish = (spec: number, queue: typeof SPEC_LABEL | typeof READY_LABEL): Pick => ({
+    action: "finish", spec, base: integrationBranch(spec), prTarget: snapshot.defaultBranch, queue, ready: writes,
+  });
+
+  // A finished spec goes to review before anything else is built. Once its
+  // PR is open the spec is In review, so a Building spec with one is caught
+  // between the two writes, and isn't finished twice.
+  const prBranches = new Set(snapshot.openPrs.map(ownBranchOf).filter((b) => b !== undefined));
+  const finished = tickets
+    .filter((t) => t.labels.includes(SPEC_LABEL) && t.subIssuesAllClosed && !prBranches.has(integrationBranch(t.number)))
+    .sort(byAge)[0];
+  if (finished !== undefined) return finish(finished.number, SPEC_LABEL);
+
   const ready = tickets
     .filter((t) => t.labels.includes(READY_LABEL) || readied.includes(t))
     // A sub-ticket waits for its spec: built on its own, it would land on
@@ -72,10 +111,12 @@ export function pick(snapshot: Snapshot): Pick {
     // On the frontier only: a slice is never built before the slices it
     // depends on.
     .filter((t) => t.parentUrl === null || (specOf(t) !== undefined && t.openBlockers === 0))
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.number - b.number);
+    .sort(byAge);
   const first = ready[0];
-  const writes = readied.map((t) => t.number);
   if (first === undefined) return { action: "nothing", ready: writes };
+  // A Ready spec is one review sent back for rework: it continues its PR on
+  // its integration branch, never as a plain ticket from the default branch.
+  if (first.parentUrl === null && first.subIssuesAllClosed) return finish(first.number, READY_LABEL);
   const spec = specOf(first) ?? null;
   const branch = spec === null ? snapshot.defaultBranch : integrationBranch(spec);
   return { action: "build", ticket: first.number, spec, base: branch, prTarget: branch, ready: writes };
@@ -102,14 +143,39 @@ function openIssue(raw: unknown): OpenIssue | undefined {
   const dependencies = raw["issue_dependencies_summary"];
   const openBlockers = isRecord(dependencies) ? dependencies["blocked_by"] : undefined;
   if (typeof openBlockers !== "number") throw new Error(`Issue ${number} in the snapshot has no open-blocker count.`);
+  const subIssues = raw["sub_issues_summary"];
+  const total = isRecord(subIssues) ? subIssues["total"] : undefined;
+  const completed = isRecord(subIssues) ? subIssues["completed"] : undefined;
+  if (typeof total !== "number" || typeof completed !== "number") {
+    throw new Error(`Issue ${number} in the snapshot has no sub-issue counts.`);
+  }
   return {
     number,
     url,
     parentUrl,
     openBlockers,
+    subIssuesAllClosed: total > 0 && completed === total,
     createdAt,
     labels: labels.map((l: unknown) => (isRecord(l) && typeof l["name"] === "string" ? l["name"] : String(l))),
   };
+}
+
+/**
+ * An open PR's head branch, if the branch is in the repo itself: a fork's
+ * branch of the same name is not the spec's PR. Throws on a shape the API
+ * never gives.
+ */
+function ownBranchOf(raw: unknown): string | undefined {
+  const pr = isRecord(raw) ? raw : {};
+  const { head, base } = pr;
+  const headRepo = isRecord(head) ? head["repo"] : undefined;
+  const baseRepo = isRecord(base) ? base["repo"] : undefined;
+  // A deleted fork's head repo is null.
+  if (!isRecord(head) || typeof head["ref"] !== "string" || (headRepo !== null && !isRecord(headRepo)) || !isRecord(baseRepo)) {
+    throw new Error(`PR ${String(pr["number"])} in the snapshot has no head or base repo.`);
+  }
+  if (headRepo === null || headRepo["full_name"] !== baseRepo["full_name"]) return undefined;
+  return head["ref"];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

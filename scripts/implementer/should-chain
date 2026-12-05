@@ -5,13 +5,14 @@
 # <runs-today> the runs that claimed a ticket today before this one, and
 # <next-ticket> the ticket the pick would build next, empty for none. Chains (exit 0)
 # only after a run the agent ended on purpose (`done`, `needs-human`, or the
-# `needs-human` hand-back for a changed `## Checks` section), while the cap
+# `needs-human` hand-backs for a changed `## Checks` section or a finishing
+# run's merge conflict), while the cap
 # leaves room for the next run as well as this one, and while a ticket waits.
 # Otherwise exits 1. Prints the reason either way, for the job summary.
 set -euo pipefail
 route="$1" runs="$2" cap="$3" next="$4"
 case "$route" in
-  done|needs-human|checks-changed) ;;
+  done|needs-human|checks-changed|merge-conflict) ;;
   *) echo "no: the run did not end in \`done\` or \`needs-human\`"; exit 1 ;;
 esac
 if [ "$((runs + 1))" -ge "$cap" ]; then

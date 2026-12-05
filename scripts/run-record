@@ -68,7 +68,7 @@ no_batch() {
 }
 
 # The one reading of how the run ended, into $end: usage-limited or failed;
-# for the implementer done, needs-human or checks-changed; for review pass or
+# for the implementer done, needs-human, checks-changed or merge-conflict; for review pass or
 # fail, the verdict the post job will post, with its status description in
 # $description; for the scan filed; for explore applied, or handed-back
 # when its only work was handing back architecture candidates.
@@ -89,7 +89,7 @@ read_ending() {
   if [ "${JOB_STATUS:-}" != "success" ]; then return; fi
   case "$task" in
     implementer)
-      case "${ROUTE:-}" in done|needs-human|checks-changed) end="$ROUTE" ;; esac
+      case "${ROUTE:-}" in done|needs-human|checks-changed|merge-conflict) end="$ROUTE" ;; esac
       ;;
     review)
       local desc="$temp/run-record-description.txt" verdict
@@ -104,7 +104,7 @@ read_ending() {
 score() {
   case "$end" in
     usage-limited|failed|needs-human) echo "$end" ;;
-    checks-changed) echo "needs-human" ;;
+    checks-changed|merge-conflict) echo "needs-human" ;;
     done|filed|applied|handed-back) echo "done" ;;
     pass|fail) echo "done $end" ;;
   esac
@@ -117,6 +117,7 @@ outcome_line() {
     implementer:done) echo "\`done\`" ;;
     implementer:needs-human) echo "\`needs-human\`" ;;
     implementer:checks-changed) echo "\`needs-human\`: the branch changes \`CLAUDE.md\`'s \`## Checks\` section" ;;
+    implementer:merge-conflict) echo "\`needs-human\`: merging the default branch into the integration branch conflicts" ;;
     implementer:failed) echo "\`failed\` (job ${JOB_STATUS:-unknown}${ROUTE:+, after route \`$ROUTE\`})" ;;
     review:usage-limited) echo "usage limit hit; \`factory/review\` set to \`error\`, not a verdict" ;;
     review:pass|review:fail) echo "review verdict \`$end\`, which the post job sets as \`factory/review\` (\"$description\")" ;;

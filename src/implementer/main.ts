@@ -12,7 +12,10 @@
 //     Reads TICKET, BRANCH, PR_NUMBER (empty for a new branch), SPEC (empty
 //     for a plain ticket; the checkout is then on its integration branch), GH_REPO,
 //     RUNNER_TEMP, GITHUB_ENV and CLAUDE_CODE_OAUTH_TOKEN; GH_TOKEN for gh's
-//     reads. Sets BASE_SHA for later steps before the session starts, leaves
+//     reads. With KIND=finish, TICKET is a spec, BRANCH its integration
+//     branch (checked out with every branch fetched), and origin/DEFAULT_BRANCH
+//     is merged in first; on a conflict the files go to
+//     $RUNNER_TEMP/merge-conflicts.txt and no session runs. Sets BASE_SHA for later steps before the session starts, leaves
 //     the agent's commits on the branch and its outcome file and PR body in
 //     .factory-out/, and the transcript at
 //     $RUNNER_TEMP/<TRANSCRIPT_FILE>. Exits 1 if the context
@@ -20,10 +23,11 @@
 //   node … src/implementer/main.ts --route
 //     In implementer.yml's "Check the outcome" step, from the checkout, after
 //     the step has fetched the default branch's CLAUDE.md to
-//     $RUNNER_TEMP/default-claude.md. Reads TICKET, BRANCH, BASE_SHA,
-//     RUNNER_TEMP and GITHUB_OUTPUT. Writes `route` to GITHUB_OUTPUT, the
+//     $RUNNER_TEMP/default-claude.md. Reads TICKET, BRANCH, BASE_SHA, KIND,
+//     PR_NUMBER, RUNNER_TEMP and GITHUB_OUTPUT. Writes `route` to GITHUB_OUTPUT, the
 //     agent's comment to $RUNNER_TEMP/agent-comment.md and the `## Checks`
-//     diff to $RUNNER_TEMP/checks-diff.txt, for the hand-back step. Exits 1,
+//     diff to $RUNNER_TEMP/checks-diff.txt, for the hand-back step, which
+//     reads $RUNNER_TEMP/merge-conflicts.txt for a `merge-conflict`. Exits 1,
 //     with an ::error:: per broken rule and no route, when the run fails.
 //   tsx src/implementer/main.ts --dry-run --repo <local clone> [--ticket <n>]
 //     On the owner's Mac (seatbelt, macOS 14+), under their gh login and with
@@ -33,7 +37,9 @@
 //     unless it is the pick). Prints the base and PR target. Builds in a scratch clone of
 //     the local clone, from the base (the default branch or the spec's
 //     integration branch) or the ticket's open PR, and
-//     prints the route, the commits and the PR body. It only reads GitHub:
+//     prints the route; a finish of a spec merges the default branch into
+//     the integration branch there first, and stops at a conflict. It prints
+//     the route, the commits and the PR body. It only reads GitHub:
 //     nothing is pushed, posted or labelled, and the ticket isn't claimed.
 import { appendFile, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -42,7 +48,7 @@ import { parseArgs } from "node:util";
 import { runAgentSession, type SandboxKind } from "../agent-session.ts";
 import { exec } from "../exec.ts";
 import { OUT_DIR } from "../run-dirs.ts";
-import { pick } from "./pick.ts";
+import { integrationBranch, pick, type Pick } from "./pick.ts";
 import { prepareImplementerContext } from "./prepare.ts";
 import { routeRun } from "./route.ts";
 import { implementerSession } from "./session.ts";
@@ -64,6 +70,11 @@ interface ImplementerRun {
   readonly pr: number | undefined;
   /** The Building spec a sub-ticket belongs to; undefined for a plain ticket. */
   readonly spec: number | undefined;
+  /**
+   * Finishing a spec (`ticket`), on its integration branch: the default
+   * branch's commit to merge in before the session.
+   */
+  readonly finish: { readonly defaultRef: string } | undefined;
   /** Where the transcript and Sandcastle's log go. */
   readonly scratchDir: string;
   readonly token: string;
@@ -71,29 +82,43 @@ interface ImplementerRun {
   readonly onBase: (baseSha: string) => Promise<void>;
 }
 
-async function runImplementer(r: ImplementerRun): Promise<void> {
-  const { baseSha } = await prepareImplementerContext({
+/**
+ * Prepares the run and runs the agent session. Returns the files a finishing
+ * run's merge conflicted on, in which case no session ran; else empty.
+ */
+async function runImplementer(r: ImplementerRun): Promise<readonly string[]> {
+  const { baseSha, conflicts } = await prepareImplementerContext({
     factoryDir: FACTORY_DIR,
     repoDir: r.repoDir,
     repo: r.repo,
     ticket: r.ticket,
-    branch: branchOf(r.ticket),
+    branch: r.finish === undefined ? branchOf(r.ticket) : integrationBranch(r.ticket),
     pr: r.pr,
     spec: r.spec,
+    ...(r.finish === undefined ? {} : { finish: r.finish }),
   });
   await r.onBase(baseSha);
+  if (conflicts.length > 0) return conflicts;
+  const target = { ticket: r.ticket, pr: r.pr, spec: r.spec, finishing: r.finish !== undefined };
   await runAgentSession({
     sandbox: r.sandbox,
     repoDir: r.repoDir,
-    ...implementerSession({ ticket: r.ticket, pr: r.pr, spec: r.spec }, { repoDir: r.repoDir, factoryDir: FACTORY_DIR }),
+    ...implementerSession(target, { repoDir: r.repoDir, factoryDir: FACTORY_DIR }),
     token: r.token,
     abortAfterMs: Math.max(startedAt + BUDGET_MS - Date.now(), 1),
     transcriptPath: join(r.scratchDir, TRANSCRIPT_FILE),
     logPath: join(r.scratchDir, "sandcastle.log"),
   });
+  return [];
 }
 
 const branchOf = (ticket: number) => `agent/issue-${ticket}`;
+
+/** Written by a finishing run whose merge conflicted, one file a line; read by the route mode and the hand-back step. */
+const CONFLICTS_FILE = "merge-conflicts.txt";
+
+/** The workflow's KIND: `finish` for a spec's finishing run, else a ticket's build. */
+const finishing = () => process.env["KIND"] === "finish";
 
 function required(name: string): string {
   const value = process.env[name];
@@ -108,21 +133,36 @@ function issueNumber(value: string | undefined, what: string): number {
 
 async function inActions(): Promise<void> {
   const ticket = issueNumber(required("TICKET"), "ticket");
-  // The workflow names the branch too; they must agree.
-  if (required("BRANCH") !== branchOf(ticket)) throw new Error(`BRANCH is not ${branchOf(ticket)}.`);
+  // The workflow names the branch too; they must agree. A finishing run's
+  // ticket is the spec, on its integration branch.
+  const branch = finishing() ? integrationBranch(ticket) : branchOf(ticket);
+  if (required("BRANCH") !== branch) throw new Error(`BRANCH is not ${branch}.`);
   const pr = process.env["PR_NUMBER"];
   const spec = process.env["SPEC"];
-  await runImplementer({
+  const runnerTemp = required("RUNNER_TEMP");
+  const conflicts = await runImplementer({
     sandbox: "bwrap",
     repoDir: process.cwd(),
     repo: required("GH_REPO"),
     ticket,
     pr: pr ? issueNumber(pr, "PR") : undefined,
     spec: spec ? issueNumber(spec, "spec") : undefined,
-    scratchDir: required("RUNNER_TEMP"),
+    // The checkout fetched every branch, the default one included.
+    finish: finishing() ? { defaultRef: `origin/${required("DEFAULT_BRANCH")}` } : undefined,
+    scratchDir: runnerTemp,
     token: required("CLAUDE_CODE_OAUTH_TOKEN"),
     onBase: async (baseSha) => appendFile(required("GITHUB_ENV"), `BASE_SHA=${baseSha}\n`),
   });
+  if (conflicts.length > 0) {
+    await writeFile(join(runnerTemp, CONFLICTS_FILE), `${conflicts.join("\n")}\n`);
+    console.log(`Merging ${required("DEFAULT_BRANCH")} into ${branch} conflicts in ${conflicts.join(", ")}: no session ran.`);
+  }
+}
+
+/** The files a finishing run's merge conflicted on, as the implement step left them. */
+async function conflictsIn(runnerTemp: string): Promise<string[]> {
+  const text = await readFile(join(runnerTemp, CONFLICTS_FILE), "utf8").catch(() => "");
+  return text.split("\n").filter((f) => f !== "");
 }
 
 async function routeInActions(): Promise<void> {
@@ -135,6 +175,7 @@ async function routeInActions(): Promise<void> {
     branch: required("BRANCH"),
     baseSha: required("BASE_SHA"),
     defaultClaudeMd: join(runnerTemp, "default-claude.md"),
+    ...(finishing() ? { finish: { conflicts: await conflictsIn(runnerTemp), opensPr: !process.env["PR_NUMBER"] } } : {}),
   });
   for (const warning of routed.warnings) console.log(`::warning::${warning}`);
   if (routed.route === "failed") {
@@ -160,22 +201,25 @@ async function dryRun(clone: string, chosen: number | undefined): Promise<void> 
     await inClone("gh", ["api", "--paginate", "--slurp", `repos/${repo}/issues?state=open&per_page=100`]),
   );
   if (!Array.isArray(pages)) throw new Error("gh api returned no pages of issues.");
+  const prPages: unknown = JSON.parse(
+    await inClone("gh", ["api", "--paginate", "--slurp", `repos/${repo}/pulls?state=open&per_page=100`]),
+  );
+  if (!Array.isArray(prPages)) throw new Error("gh api returned no pages of PRs.");
   const defaultBranch = await inClone("gh", ["repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"]);
-  const picked = pick({ issues: pages.flat(), defaultBranch });
+  const picked = pick({ issues: pages.flat(), defaultBranch, openPrs: prPages.flat() });
   if (picked.ready.length > 0) {
     console.log(`Would ready: ${picked.ready.map((t) => `#${t}`).join(", ")} (not labelled: a dry run only reads).`);
   }
-  console.log(
-    `Pick: ${picked.action === "build" ? `build #${picked.ticket} from ${picked.base}, PR into ${picked.prTarget}` : "nothing to build"}.`,
-  );
-  const ticket = chosen ?? (picked.action === "build" ? picked.ticket : undefined);
+  console.log(`Pick: ${pickLine(picked)}.`);
+  const ticket = chosen ?? (picked.action === "build" ? picked.ticket : picked.action === "finish" ? picked.spec : undefined);
   if (ticket === undefined) return;
   // A --ticket other than the pick's is built as a plain ticket.
   const build = picked.action === "build" && picked.ticket === ticket ? picked : undefined;
+  const finish = picked.action === "finish" && picked.spec === ticket ? picked : undefined;
   const spec = build?.spec ?? undefined;
-  const baseBranch = build?.base ?? defaultBranch;
-  const prTarget = build?.prTarget ?? defaultBranch;
-  const branch = branchOf(ticket);
+  const baseBranch = build?.base ?? finish?.base ?? defaultBranch;
+  const prTarget = build?.prTarget ?? finish?.prTarget ?? defaultBranch;
+  const branch = finish === undefined ? branchOf(ticket) : finish.base;
   const prList = await inClone("gh", ["pr", "list", "--repo", repo, "--head", branch, "--state", "open", "--json", "number,isCrossRepository"]);
   const prLine = await inClone(script("implementer/pr-to-continue"), [], prList);
   const pr = prLine ? Number(prLine) : undefined;
@@ -185,11 +229,13 @@ async function dryRun(clone: string, chosen: number | undefined): Promise<void> 
     return inClone("git", ["rev-parse", "FETCH_HEAD"]);
   };
   const defaultTip = await fetched(defaultBranch);
-  // The workflow cuts a missing integration branch from the default tip.
+  // The workflow cuts a missing integration branch from the default tip; a
+  // finishing run needs it to exist.
   const baseTip =
     baseBranch === defaultBranch
       ? defaultTip
-      : await fetched(baseBranch).catch(() => {
+      : await fetched(baseBranch).catch((e: unknown) => {
+          if (finish !== undefined) throw new Error(`${baseBranch} doesn't exist: the finishing run would fail at its checkout.`, { cause: e });
           console.log(`${baseBranch} doesn't exist yet: the run would create it from ${defaultBranch} at ${defaultTip}.`);
           return defaultTip;
         });
@@ -207,23 +253,29 @@ async function dryRun(clone: string, chosen: number | undefined): Promise<void> 
   const checkout = join(scratchDir, "checkout");
   await inClone("git", ["clone", "-q", "--no-checkout", clone, checkout]);
   const inCheckout = async (args: readonly string[]) => (await exec(checkout, "git", args)).trim();
-  // Continuing a PR, the checkout is on its branch; else prep makes it.
-  await inCheckout(pr === undefined ? ["checkout", "-q", "--detach", start] : ["checkout", "-q", "-b", branch, start]);
+  // Continuing a PR, or finishing a spec, the checkout is on its branch;
+  // else prep makes it.
+  const onBranch = pr !== undefined || finish !== undefined;
+  await inCheckout(onBranch ? ["checkout", "-q", "-b", branch, start] : ["checkout", "-q", "--detach", start]);
   console.log(
-    `Building ticket #${ticket} of ${repo} ${pr === undefined ? `from ${baseBranch}` : `on PR #${pr}`} at ${start}; ` +
-      `its PR ${pr === undefined ? "would target" : "targets"} ${prTarget}.`,
+    `${finish === undefined ? "Building ticket" : "Finishing spec"} #${ticket} of ${repo} ` +
+      `${pr === undefined ? `from ${baseBranch}` : `on PR #${pr}`} at ${start}` +
+      `${finish === undefined ? "" : `, merging ${defaultBranch} at ${defaultTip} in first`}; ` +
+      `its PR ${pr === undefined ? "would target" : "targets"} ${prTarget}${finish === undefined ? "" : ` and say Closes #${ticket}`}.`,
   );
 
   let failure: unknown;
   let base = start;
+  let conflicts: readonly string[] = [];
   try {
-    await runImplementer({
+    conflicts = await runImplementer({
       sandbox: "seatbelt",
       repoDir: checkout,
       repo,
       ticket,
       pr,
       spec,
+      finish: finish === undefined ? undefined : { defaultRef: defaultTip },
       scratchDir,
       token,
       onBase: async (baseSha) => {
@@ -244,10 +296,12 @@ async function dryRun(clone: string, chosen: number | undefined): Promise<void> 
       branch,
       baseSha: base,
       defaultClaudeMd,
+      ...(finish === undefined ? {} : { finish: { conflicts, opensPr: pr === undefined } }),
     });
     console.log(`Route: ${routed.route}`);
     for (const problem of routed.problems) console.log(`  broken: ${problem}`);
     for (const warning of routed.warnings) console.log(`  warning: ${warning}`);
+    for (const file of routed.conflicts ?? []) console.log(`  conflicts: ${file}`);
     if (routed.comment !== undefined) console.log(routed.comment);
     if (routed.checksDiff !== undefined) console.log(routed.checksDiff);
     console.log(`Commits:\n${(await inCheckout(["log", "--oneline", `${base}..HEAD`])) || "(none)"}`);
@@ -259,6 +313,17 @@ async function dryRun(clone: string, chosen: number | undefined): Promise<void> 
   console.log(`Transcript: ${join(scratchDir, TRANSCRIPT_FILE)}`);
   console.log(`Checkout: ${checkout} (remove with: rm -rf ${scratchDir})`);
   if (failure !== undefined) throw failure;
+}
+
+function pickLine(picked: Pick): string {
+  switch (picked.action) {
+    case "build":
+      return `build #${picked.ticket} from ${picked.base}, PR into ${picked.prTarget}`;
+    case "finish":
+      return `finish spec #${picked.spec} on ${picked.base}, PR into ${picked.prTarget}`;
+    case "nothing":
+      return "nothing to build";
+  }
 }
 
 async function main(): Promise<void> {

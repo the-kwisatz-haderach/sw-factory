@@ -3,7 +3,8 @@
 # Reads a closed PR (a pull_request event's `pull_request`) and prints the
 # ticket to hand back to the owner (§5 Ticket ↔ PR): the one an agent PR
 # builds (scripts/review/ticket-of), when the PR closed unmerged. Prints
-# nothing for a merged PR or a PR that isn't from an `agent/issue-*` branch of
+# nothing for a merged PR or a PR that isn't from an `agent/issue-*` branch (or
+# a spec's `agent/spec-*` integration branch) of
 # <owner/repo> itself. Exits 1 if the input isn't a PR, or an agent PR names
 # no ticket.
 set -euo pipefail
@@ -15,7 +16,7 @@ jq -e '(.merged | type) == "boolean" and (.head.ref | type) == "string"' \
   "$tmp/pr.json" > /dev/null 2>&1 || exit 1
 agent_unmerged="$(jq -r --arg repo "$repo" '
   .merged == false
-  and (.head.ref | startswith("agent/issue-"))
+  and (.head.ref | startswith("agent/issue-") or startswith("agent/spec-"))
   and .head.repo.full_name == $repo' "$tmp/pr.json")"
 [ "$agent_unmerged" = "true" ] || exit 0
 jq -r '.body // ""' "$tmp/pr.json" > "$tmp/body.md"

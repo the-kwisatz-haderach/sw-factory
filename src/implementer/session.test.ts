@@ -30,6 +30,12 @@ test("the prompt names a sub-ticket's spec and the integration branch it builds 
   );
 });
 
+test("the prompt says a finishing run finishes the spec on its integration branch", () => {
+  const prompt = implementerSession({ ticket: 9, pr: undefined, spec: undefined, finishing: true }, dirs).prompt;
+  assert.match(prompt, /^Ticket: #9$/m);
+  assert.match(prompt, /^Spec: #9, finishing on `agent\/spec-9` into the default branch$/m);
+});
+
 test("the implementer runs on Opus", () => {
   assert.equal(implementerSession({ ticket: 3, pr: undefined, spec: undefined }, dirs).model, "claude-opus-5-5");
 });

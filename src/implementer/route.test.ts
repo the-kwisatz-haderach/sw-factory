@@ -241,6 +241,62 @@ test("a sub-ticket's ## Checks is still compared with the default branch's, not 
   assert.equal((await s.route()).route, "checks-changed");
 });
 
+/**
+ * A finishing run for spec #7: its integration branch `agent/spec-7` holding
+ * two merged sub-PRs, the default branch moved on with a workflow change of
+ * its own and merged in by prepare, so the agent starts after the merge.
+ * The agent then commits `agentWork`, if any, and writes a done whose PR body
+ * closes the spec.
+ */
+function finishingRun(agentWork: Record<string, string>, { opensPr = true } = {}): Scenario {
+  const s = scenario();
+  git(s.repo, "checkout", "-qb", "agent/spec-7", "main");
+  git(s.repo, "branch", "-qD", "agent/issue-7");
+  s.put("app.sh", "one\nzero\n");
+  s.put("lib.sh", "lib\n");
+  git(s.repo, "checkout", "-q", "main");
+  s.put(".github/workflows/ci.yml", "on: push\n");
+  s.put("README.md", "readme\n");
+  git(s.repo, "checkout", "-q", "agent/spec-7");
+  git(s.repo, "merge", "-q", "--no-edit", "main");
+  const baseSha = git(s.repo, "rev-parse", "HEAD");
+  for (const [path, content] of Object.entries(agentWork)) s.put(path, content);
+  s.out(DONE, GOOD_BODY);
+  const route = () =>
+    routeRun({
+      factoryDir, repoDir: s.repo, ticket: 7, branch: "agent/spec-7", baseSha, defaultClaudeMd: s.defaultClaudeMd,
+      finish: { conflicts: [], opensPr },
+    });
+  return { ...s, baseSha, route };
+}
+
+test("a finishing run's done routes done, judged on the agent's commits only, not the merged-in default branch", async () => {
+  const s = finishingRun({ "app.sh": "one\nzero\ntwo\n" });
+  assert.deepEqual(await s.route(), { route: "done", problems: [], warnings: [] });
+});
+
+test("a finishing run that opens the spec's PR may add no commits: the integration branch holds the work", async () => {
+  assert.deepEqual(await finishingRun({}).route(), { route: "done", problems: [], warnings: [] });
+  // Continuing the spec's PR after a failed review, the rework must commit.
+  assert.deepEqual((await finishingRun({}, { opensPr: false }).route()).problems, [
+    "Outcome is 'done' but the agent made no commits.",
+  ]);
+});
+
+test("a finishing run's own commit to a forbidden path still fails the run", async () => {
+  const s = finishingRun({ ".github/workflows/x.yml": "on: pull_request\n" });
+  assert.deepEqual((await s.route()).problems, ["The agent committed files it must never touch: .github/workflows/x.yml."]);
+});
+
+test("a finishing run whose merge conflicted routes merge-conflict with the files, whatever the checkout holds", async () => {
+  const s = scenario();
+  const routed = await routeRun({
+    factoryDir, repoDir: s.repo, ticket: 7, branch: "agent/spec-7", baseSha: s.baseSha, defaultClaudeMd: s.defaultClaudeMd,
+    finish: { conflicts: ["app.sh", "lib/a b.ts"], opensPr: true },
+  });
+  assert.deepEqual(routed, { route: "merge-conflict", problems: [], warnings: [], conflicts: ["app.sh", "lib/a b.ts"] });
+});
+
 test("uncommitted changes are a warning, not a failure", async () => {
   const s = doneRun();
   s.put("app.sh", "one\ntwo\nthree\n", false);

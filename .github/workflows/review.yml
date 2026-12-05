@@ -2,7 +2,9 @@
 # repo's stub. Everything here runs in the target repo: its minutes, logs and
 # secrets.
 #
-# A PR from an `agent/issue-<n>` branch, opened or pushed by an allowlisted
+# A PR from an `agent/issue-<n>` branch, or a finished spec's PR from its
+# integration branch `agent/spec-<n>` (reviewed, reworked and handed back
+# the same way, with the spec as its ticket), opened or pushed by an allowlisted
 # actor (`claude[bot]`, or the owner pushing a fix by hand), gets a cold
 # review of its head commit: the agent reads the diff, the ticket, the
 # standards and the PR body's Evidence and Merge Danger, and writes a review
@@ -133,7 +135,7 @@ jobs:
     if: >-
       (github.event_name == 'pull_request'
         && (github.event.action == 'opened' || github.event.action == 'synchronize')
-        && startsWith(github.event.pull_request.head.ref, 'agent/issue-')
+        && (startsWith(github.event.pull_request.head.ref, 'agent/issue-') || startsWith(github.event.pull_request.head.ref, 'agent/spec-'))
         && github.event.pull_request.head.repo.full_name == github.repository
         && contains(format(',{0},', inputs.allowlist), format(',{0},', github.triggering_actor)))
       || (github.event_name == 'workflow_dispatch'
@@ -583,7 +585,7 @@ jobs:
       github.event_name == 'pull_request'
       && github.event.action == 'closed'
       && !github.event.pull_request.merged
-      && startsWith(github.event.pull_request.head.ref, 'agent/issue-')
+      && (startsWith(github.event.pull_request.head.ref, 'agent/issue-') || startsWith(github.event.pull_request.head.ref, 'agent/spec-'))
       && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -597,6 +599,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
+      HEAD_REF: ${{ github.event.pull_request.head.ref }}
     steps:
       - name: Check out the factory plugin
         uses: actions/checkout@v6
@@ -623,10 +626,16 @@ jobs:
           # rather than reading as "go on".
           reason="$("$factory/scripts/review/handback-skip" "$RUNNER_TEMP/ticket.json")"
           [ -z "$reason" ] || end_with "$reason"
+          # A spec's PR comes from its integration branch, which keeps the
+          # spec's work: re-adding `agent:spec` finishes it again from there.
+          retry="Re-add \`agent:ready\` for a fresh attempt from the default branch, or close the ticket."
+          if [[ "$HEAD_REF" == agent/spec-* ]]; then
+            retry="Re-add \`agent:spec\` to finish the spec again from \`$HEAD_REF\`, which keeps its sub-tickets' work, or close the spec."
+          fi
           gh issue comment "$ticket" --body-file - <<EOF
           PR #$PR_NUMBER was closed without merging, so the ticket comes back to you.
 
-          Re-add \`agent:ready\` for a fresh attempt from the default branch, or close the ticket.
+          $retry
 
           Run: $RUN_URL
           EOF

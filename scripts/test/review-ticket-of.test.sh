@@ -14,6 +14,8 @@ expect_output "falls back to the agent branch's number" "7" "$ticket_of" "$tmp/n
 printf 'Discloses #9\nCloses #12.\n' > "$tmp/wordy.md"
 expect_output "a word ending in 'closes' is not a Closes line" "12" "$ticket_of" "$tmp/wordy.md" agent/issue-1
 
+expect_output "falls back to an integration branch's spec" "9" "$ticket_of" "$tmp/no-closes.md" agent/spec-9
+expect_status "an integration branch naming no spec finds nothing" 1 "$ticket_of" "$tmp/no-closes.md" agent/spec-x
 expect_status "no Closes and no agent branch finds nothing" 1 "$ticket_of" "$tmp/no-closes.md" feature/x
 expect_status "a missing body falls back to the branch" 0 "$ticket_of" "$tmp/absent.md" agent/issue-3
 
