@@ -12,6 +12,7 @@ import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { CANDIDATE_LABEL } from "../architecture-scan/plan.ts";
 import { exec } from "../exec.ts";
+import { listOpenTickets, type OpenTicket } from "../open-tickets.ts";
 
 /** Marks a ticket as Exploring: the label the trigger, the batch and the claim share. */
 export const EXPLORE_LABEL = "agent:explore";
@@ -39,11 +40,6 @@ export interface ExploreContext {
   readonly threads: readonly string[];
   /** Every open ticket, by number, the batch's own included: what a duplicate may name. */
   readonly openTickets: readonly OpenTicket[];
-}
-
-export interface OpenTicket {
-  readonly number: number;
-  readonly title: string;
 }
 
 interface ListedIssue {
@@ -92,12 +88,6 @@ export async function prepareExploreContext(o: PrepareOptions): Promise<ExploreC
     ]);
     threads.push(await exec(o.repoDir, join(o.factoryDir, "scripts", "ticket-thread"), [], issue));
   }
-  const openTickets = (
-    JSON.parse(
-      await exec(o.repoDir, "gh", ["issue", "list", "--state", "open", "--limit", "1000", "--json", "number,title", "--repo", o.repo]),
-    ) as OpenTicket[]
-  )
-    .map(({ number, title }) => ({ number, title }))
-    .toSorted((a, b) => a.number - b.number);
+  const openTickets = await listOpenTickets(o.repoDir, o.repo);
   return { headSha: (await exec(o.repoDir, "git", ["rev-parse", "HEAD"])).trim(), threads, openTickets };
 }
