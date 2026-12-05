@@ -227,6 +227,14 @@ test("a Ready spec whose sub-tickets are all closed, sent back by review, contin
   assert.deepEqual(pick({ issues: older }), plain(3));
 });
 
+test("a Ready ticket with closed sub-issues but no spec PR open is built as a plain ticket", () => {
+  const issues = [issue(1, "2026-10-01T00:00:00Z", { subIssues: 2, closedSubIssues: 2 })];
+  assert.deepEqual(pick({ issues }), plain(1));
+  // Nor does another PR, or a fork's branch of the same name, make it a spec.
+  const others = [openPr(30, "agent/issue-1"), openPr(31, "agent/spec-1", { fork: true })];
+  assert.deepEqual(pick({ issues, openPrs: others }), plain(1));
+});
+
 test("a spec in review, waiting on the owner, is left alone", () => {
   const issues = [issue(1, "2026-10-01T00:00:00Z", { labels: ["agent:in-review"], subIssues: 3, closedSubIssues: 3 })];
   assert.deepEqual(pick({ issues, openPrs: [openPr(30, "agent/spec-1")] }), nothing());

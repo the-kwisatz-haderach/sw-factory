@@ -9,9 +9,7 @@
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { exec } from "../exec.ts";
-import type { OpenTicket } from "../explore/prepare.ts";
-
-export type { OpenTicket };
+import { listOpenTickets, type OpenTicket } from "../open-tickets.ts";
 
 export interface PrepareOptions {
   /** The target repo's checkout of its default branch. */
@@ -44,13 +42,6 @@ export async function prepareDecomposeContext(o: PrepareOptions): Promise<Decomp
     "issue", "view", String(o.spec), "--repo", o.repo, "--json", "number,title,body,comments",
   ]);
   const thread = await exec(o.repoDir, join(o.factoryDir, "scripts", "ticket-thread"), [], issue);
-  const openTickets = (
-    JSON.parse(
-      await exec(o.repoDir, "gh", ["issue", "list", "--state", "open", "--limit", "1000", "--json", "number,title", "--repo", o.repo]),
-    ) as OpenTicket[]
-  )
-    .filter(({ number }) => number !== o.spec)
-    .map(({ number, title }) => ({ number, title }))
-    .toSorted((a, b) => a.number - b.number);
+  const openTickets = (await listOpenTickets(o.repoDir, o.repo)).filter(({ number }) => number !== o.spec);
   return { headSha: (await exec(o.repoDir, "git", ["rev-parse", "HEAD"])).trim(), thread, openTickets };
 }

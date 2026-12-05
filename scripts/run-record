@@ -25,7 +25,7 @@
 #   trace architecture-scan: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUN_URL FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED FILE_OUTCOME SCAN_SHA
 #   trace explore: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUN_URL FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED APPLY_OUTCOME HAND_BACK_OUTCOME TICKETS EXPLORE_SHA
 #   trace decompose: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUN_URL FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED FILE_OUTCOME SPEC DECOMPOSE_SHA
-#   summary implementer: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE OUT_DIR JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL TICKET ROUTE PR_URL PR_NUMBER ROUND RUNS_TODAY DAILY_CAP CHAINED BASE_SHA
+#   summary implementer: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE OUT_DIR JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL TICKET ROUTE PR_URL PR_NUMBER ROUND RUNS_TODAY DAILY_CAP CHAINED BASE_SHA QUEUE_LABEL
 #   summary review: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE OUT_DIR JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL TICKET PR_NUMBER HEAD_SHA BASE_TIP
 #   summary architecture-scan: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL FILE_OUTCOME SCAN_SHA DEFAULT_BRANCH
 #   summary explore: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL APPLY_OUTCOME HAND_BACK_OUTCOME TICKETS EXPLORE_SHA DEFAULT_BRANCH CHAINED
@@ -92,9 +92,12 @@ read_ending() {
     end=handed-back; return
   fi
   # Filed sub-tickets, or a spec handed back, stay so, whatever broke after.
-  if [ "$task" = "decompose" ] && [ "${FILE_OUTCOME:-}" = "success" ] && [ -s "$decomposed" ]; then
-    if grep -q '^Handed' "$decomposed"; then end=needs-human; else end=filed; fi
-    return
+  # scripts/decompose/route reads which from the filing's summary line.
+  if [ "$task" = "decompose" ] && [ "${FILE_OUTCOME:-}" = "success" ]; then
+    case "$("$here/decompose/route" "$decomposed" 2> /dev/null)" in
+      done) end=filed; return ;;
+      needs-human) end=needs-human; return ;;
+    esac
   fi
   if [ "${JOB_STATUS:-}" != "success" ]; then return; fi
   case "$task" in
@@ -123,7 +126,7 @@ score() {
 # The ending as the job summary's Outcome line reads.
 outcome_line() {
   case "$task:$end" in
-    implementer:usage-limited) echo "usage limit hit; \`agent:ready\` again for the next backstop" ;;
+    implementer:usage-limited) echo "usage limit hit; \`${QUEUE_LABEL:-agent:ready}\` again for the next backstop" ;;
     implementer:done) echo "\`done\`" ;;
     implementer:needs-human) echo "\`needs-human\`" ;;
     implementer:checks-changed) echo "\`needs-human\`: the branch changes \`CLAUDE.md\`'s \`## Checks\` section" ;;

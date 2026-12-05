@@ -44,8 +44,10 @@ expect_output "the implementer's gate and its concurrency group both take a rewo
 expect_status "the review job refuses a dispatch with a ticket" 0 \
   grep -qF '&& !github.event.inputs.ticket' <<< "$review"
 chain="$(awk '/^      - name: Chain/ { s = 1; next } s && /^      - name: / { exit } s' <<< "$implement")"
-expect_status "the implementer chains with a dispatch with no inputs" 0 \
-  grep -qE -- '/dispatches" -f ref="\$DEFAULT_BRANCH"; then$' <<< "$chain"
+expect_status "the implementer chains through its chain script" 0 \
+  grep -qF '"$FACTORY/scripts/implementer/chain" "$ROUTE"' <<< "$chain"
+expect_status "which dispatches with no inputs" 0 \
+  grep -qE -- '/dispatches" -f ref="\$DEFAULT_BRANCH" > /dev/null; then$' "$here/../implementer/chain"
 expect_status "merge chains with a dispatch with no inputs" 0 \
   grep -qE -- '/dispatches" -f ref="\$DEFAULT_BRANCH"; then$' <<< "$merge"
 expect_status "merge's dispatch sends no input, so review and rework don't take it" 1 \

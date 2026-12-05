@@ -108,9 +108,12 @@ expect_output "implementer summary: cancelled before a route" "$(cat <<EOF
 - **Langfuse:** not traced (the trace step didn't finish)
 EOF
 )" record summary implementer
-FACTS=("${implementer[@]}" USAGE_LIMITED=true JOB_STATUS=failure)
+FACTS=("${implementer[@]}" USAGE_LIMITED=true JOB_STATUS=failure QUEUE_LABEL=agent:ready)
 expect_output "implementer summary: the usage limit wins over the job's status" \
   "- **Outcome:** usage limit hit; \`agent:ready\` again for the next backstop" line Outcome summary implementer
+FACTS=("${implementer[@]}" USAGE_LIMITED=true JOB_STATUS=failure QUEUE_LABEL=agent:spec)
+expect_output "implementer summary: a usage-limited finishing run goes back to the label it was claimed from" \
+  "- **Outcome:** usage limit hit; \`agent:spec\` again for the next backstop" line Outcome summary implementer
 
 # Always exit 0: a missing fact reads as unknown, never a failed summary.
 FACTS=()
@@ -363,7 +366,7 @@ decompose=(GH_REPO=owner/target GITHUB_RUN_ID=8181 GITHUB_RUN_ATTEMPT=1
   FACTORY_SHA=0123456789abcdef0123456789abcdef01234567 DECOMPOSE_SHA=HEAD DEFAULT_BRANCH=main
   JOB_STATUS=success USAGE_LIMITED= FILE_OUTCOME=success SPEC=40 RUNS_TODAY=1 DAILY_CAP=4
   ARTIFACT_NAME=decompose-transcript-1 ARTIFACT_URL=)
-FACTS=("${decompose[@]}" "CHAINED=yes: #41 is the next the pick would build or decompose; \`factory.yml\` dispatched on \`main\`")
+FACTS=("${decompose[@]}" "CHAINED=yes: #41 is the next the pick would build, finish or decompose; \`factory.yml\` dispatched on \`main\`")
 DECOMPOSED='Filed 3 sub-tickets of #40: #41, #42, #43.'
 expect_output "decompose summary: sub-tickets filed" "$(cat <<EOF
 ### Decompose run
@@ -372,7 +375,7 @@ expect_output "decompose summary: sub-tickets filed" "$(cat <<EOF
 - **Decomposed:** \`HEAD\` on main
 - **Outcome:** Filed 3 sub-tickets of #40: #41, #42, #43.
 - **Runs today:** 2 of 4, this one included
-- **Chained:** yes: #41 is the next the pick would build or decompose; \`factory.yml\` dispatched on \`main\`
+- **Chained:** yes: #41 is the next the pick would build, finish or decompose; \`factory.yml\` dispatched on \`main\`
 - **Turns, tokens and cost:** no transcript
 - **Skills run:** unknown (no transcript)
 - **Transcript:** none (no execution file was uploaded)
@@ -405,6 +408,9 @@ expect_output "decompose trace: filed is done, in the spec's session" \
   attrs decompose
 DECOMPOSED='Handed spec #40 back to Needs human; filed nothing.'
 expect_output "decompose trace: a hand-back is needs-human" '"needs-human"' attrs decompose .outcome
+# The route is scripts/decompose/route's: a line the filing never writes fails closed.
+DECOMPOSED='Did something else.'
+expect_output "decompose trace: a summary line the filing never writes is failed" '"failed"' attrs decompose .outcome
 DECOMPOSED=''
 FACTS=("${decompose[@]}" JOB_STATUS=failure FILE_OUTCOME=skipped)
 expect_output "decompose trace: a broken run" '"failed"' attrs decompose .outcome

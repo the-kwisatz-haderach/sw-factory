@@ -1,7 +1,8 @@
 // The plan file is a contract between the entrypoint, which writes the plan
 // as JSON, and the workflow's filing script (scripts/decompose/file), which
 // refuses anything but that plan. The labels are a contract between the
-// plan, the pick, the claim, the filing and report-decompose-failure.
+// plan, the pick, the claim, the filing and report-decompose-failure's
+// decision (scripts/decompose/after-failure).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -63,9 +64,13 @@ test("the plan's labels are the ones the pick, the claim, the filing and report-
   assert.equal(READY_LABEL, PICK_READY);
   assert.ok(fileScript.includes(`gh issue edit "$number" --add-label ${READY_LABEL} `));
   assert.ok(workflow.includes(`gh issue edit "$DECOMPOSE" --remove-label ${SPEC_LABEL} --add-label ${CLAIMED_LABEL}`));
+  // report-decompose-failure makes the move scripts/decompose/after-failure decides.
   const failure = job("report-decompose-failure");
-  assert.ok(failure.includes(`gh issue edit "$SPEC" --remove-label ${CLAIMED_LABEL} --add-label ${SPEC_LABEL}`));
-  assert.ok(failure.includes(`--add-label agent:failed`));
+  assert.ok(failure.includes(`.factory-plugin/scripts/decompose/after-failure "$RESULT"`));
+  assert.ok(failure.includes(`gh issue edit "$SPEC" --remove-label "$(jq -r .remove <<< "$decision")" --add-label "$(jq -r .add <<< "$decision")"`));
+  const afterFailure = read("scripts/decompose/after-failure");
+  assert.ok(afterFailure.includes(`{remove: "${CLAIMED_LABEL}", add: "${SPEC_LABEL}",`));
+  assert.ok(afterFailure.includes(`{remove: "${SPEC_LABEL},${CLAIMED_LABEL}", add: "agent:failed",`));
 });
 
 test("the decompose job files the plan the entrypoint wrote, after the session and the usage check", () => {

@@ -27,6 +27,7 @@ import { parseArgs } from "node:util";
 import { runAgentSession, type SandboxKind } from "../agent-session.ts";
 import { exec } from "../exec.ts";
 import { pick } from "../implementer/pick.ts";
+import { readSnapshot } from "../implementer/snapshot.ts";
 import { TRANSCRIPT_FILE } from "../transcript.ts";
 import { describePlan, PLAN_FILE, planFiling, readTickets, TICKETS_FILE, type Plan } from "./plan.ts";
 import { prepareDecomposeContext } from "./prepare.ts";
@@ -106,14 +107,8 @@ async function dryRun(clone: string, chosen: string | undefined): Promise<void> 
   let spec = chosen === undefined ? undefined : specNumber(chosen, "--spec");
   if (spec === undefined) {
     // The same read and decision as implementer.yml's "Pick the next job".
-    const pages: unknown = JSON.parse(await exec(clone, "gh", ["api", "--paginate", "--slurp", `repos/${repo}/issues?state=open&per_page=100`]));
-    if (!Array.isArray(pages)) throw new Error("gh api returned no pages of issues.");
-    // A decompose doesn't depend on the default branch; the pick needs one.
-    const defaultBranch = (await exec(clone, "gh", ["repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"])).trim();
     // The open PRs too: a spec to finish comes ahead of one to decompose.
-    const prPages: unknown = JSON.parse(await exec(clone, "gh", ["api", "--paginate", "--slurp", `repos/${repo}/pulls?state=open&per_page=100`]));
-    if (!Array.isArray(prPages)) throw new Error("gh api returned no pages of PRs.");
-    const picked = pick({ issues: pages.flat(), defaultBranch, openPrs: prPages.flat() });
+    const picked = pick(await readSnapshot(clone, repo));
     if (picked.action !== "decompose") {
       console.log("No Building spec without sub-issues: the pick wouldn't decompose. Name one with --spec <n>.");
       return;

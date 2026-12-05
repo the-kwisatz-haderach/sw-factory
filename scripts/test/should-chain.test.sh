@@ -13,6 +13,7 @@ expect_status "a finishing run's merge-conflict hand-back chains" 0 "$should_cha
 expect_status "the 4th run of the day doesn't chain" 1 "$should_chain" "done" 3 4 12
 expect_status "no ready ticket left doesn't chain" 1 "$should_chain" "done" 0 4 ""
 expect_status "an unknown route doesn't chain" 1 "$should_chain" failed 0 4 12
+expect_output "says what it chains to" "yes: #12 is the next the pick would build, finish or decompose" "$should_chain" "done" 0 4 12
 expect_output "says why it didn't chain" "no: this run reached the daily cap of 4" "$should_chain" "done" 3 4 12
 
 finish
