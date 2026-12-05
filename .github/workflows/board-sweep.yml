@@ -28,6 +28,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # Cone mode brings the files at the root and directly under scripts/
+      # too: the names registry (names.json, scripts/names.jq) that plan reads.
       - uses: actions/checkout@v6
         with:
           persist-credentials: false

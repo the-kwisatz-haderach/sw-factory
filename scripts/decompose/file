@@ -26,6 +26,8 @@ if [ -z "$plan" ] || ! jq -e '
   exit 2
 fi
 
+ready="$("$(dirname "$0")/../names" labels.ready)"
+
 # joined <issue numbers...>: "#1, #2".
 joined() { printf '#%s, ' "$@" | sed 's/, $//'; }
 
@@ -42,7 +44,7 @@ while IFS= read -r ticket <&3; do
     gh api -X POST "repos/$GH_REPO/issues/$number/dependencies/blocked_by" -F "issue_id=${ids[position - 1]}" > /dev/null
     blockers+=("${numbers[position - 1]}")
   done
-  gh issue edit "$number" --add-label agent:ready > /dev/null
+  gh issue edit "$number" --add-label "$ready" > /dev/null
   line="Filed #$number: $(jq -r .title <<< "$ticket")"
   if [ "${#blockers[@]}" -gt 0 ]; then line="$line, blocked by $(joined "${blockers[@]}")"; fi
   echo "$line"

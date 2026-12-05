@@ -12,10 +12,11 @@ import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { CANDIDATE_LABEL } from "../architecture-scan/plan.ts";
 import { exec } from "../exec.ts";
+import { labels } from "../names.ts";
 import { listOpenTickets, type OpenTicket } from "../open-tickets.ts";
 
 /** Marks a ticket as Exploring: the label the trigger, the batch and the claim share. */
-export const EXPLORE_LABEL = "agent:explore";
+export const EXPLORE_LABEL = labels.explore;
 
 /** At most this many tickets per run, so a run fits its timeout (§10). */
 export const BATCH_CAP = 5;

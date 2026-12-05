@@ -890,7 +890,9 @@ jobs:
       USAGE_LIMITED: ${{ needs.decompose.outputs.usage_limited }}
       SESSION_STARTED: ${{ needs.decompose.outputs.session_started }}
     steps:
-      # The decision script only, from the exact commit of this running workflow.
+      # The decision script, from the exact commit of this running workflow.
+      # Cone mode brings the files at the root and directly under scripts/
+      # too: the names registry (names.json, scripts/names) it reads.
       - name: Check out the factory plugin
         uses: actions/checkout@v6
         with:

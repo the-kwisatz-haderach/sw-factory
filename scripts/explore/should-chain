@@ -25,7 +25,7 @@ if ! tickets="$(jq -re 'if type == "array" and all(.[]; type == "number")
   exit 1
 fi
 if [ -z "$tickets" ]; then
-  echo "no: no \`agent:explore\` ticket remains"
+  echo "no: no \`$("$(dirname "$0")/../names" labels.explore)\` ticket remains"
   exit 1
 fi
 echo "yes: $tickets wait in Exploring"

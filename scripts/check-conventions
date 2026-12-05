@@ -157,9 +157,10 @@ while IFS= read -r f; do
 done < <({ find . -maxdepth 1 -name '*.md'; find docs skills -name '*.md' 2>/dev/null; } | sed 's|^\./||' | sort)
 
 # name_shapes: each family of factory names the rule covers, with the shape
-# of a literal of that family (an ERE) and what to call one. #89 (labels) and
-# #90 (routes) add theirs here and to names.json.
-name_shapes='branches	agent/[a-z]+-	branch prefix'
+# of a literal of that family (an ERE) and what to call one. #90 (routes)
+# adds its here and to names.json.
+name_shapes='branches	agent/[a-z]+-	branch prefix
+labels	agent:[a-z]+(-[a-z]+)*	label'
 
 # literals <file> <ere> <skip-comments>: prints `<line>\t<literal>` for each
 # literal of the shape in the file, once a line, skipping comment lines
