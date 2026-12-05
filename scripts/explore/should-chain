@@ -10,6 +10,7 @@
 # cancelled or usage-limited run never chains. Prints the reason either way,
 # for the job summary.
 set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
 outcome="${1:-}" limited="${2:-}" next="${3:-}"
 if [ "$outcome" != success ]; then
   echo "no: the run did not post its findings ($outcome)"
@@ -25,7 +26,7 @@ if ! tickets="$(jq -re 'if type == "array" and all(.[]; type == "number")
   exit 1
 fi
 if [ -z "$tickets" ]; then
-  echo "no: no \`$("$(dirname "$0")/../names" labels.explore)\` ticket remains"
+  echo "no: no \`$("$here/../names" labels.explore)\` ticket remains"
   exit 1
 fi
 echo "yes: $tickets wait in Exploring"

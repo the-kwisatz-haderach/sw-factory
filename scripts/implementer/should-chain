@@ -11,8 +11,9 @@
 # leaves room for the next run as well as this one, and while a ticket or spec waits.
 # Otherwise exits 1. Prints the reason either way, for the job summary.
 set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
 route="$1" runs="$2" cap="$3" next="$4"
-if ! grep -qxF -- "$route" <<< "$("$(dirname "$0")/../names" routes)"; then
+if ! grep -qxF -- "$route" <<< "$("$here/../names" routes)"; then
   echo "no: the agent did not end the run on purpose, in \`done\` or a hand-back to a human"
   exit 1
 fi
@@ -21,7 +22,7 @@ if [ "$((runs + 1))" -ge "$cap" ]; then
   exit 1
 fi
 if [ -z "$next" ]; then
-  echo "no: no buildable \`$("$(dirname "$0")/../names" labels.ready)\` ticket, or spec to finish or decompose, remains"
+  echo "no: no buildable \`$("$here/../names" labels.ready)\` ticket, or spec to finish or decompose, remains"
   exit 1
 fi
 echo "yes: #$next is the next the pick would build, finish or decompose"

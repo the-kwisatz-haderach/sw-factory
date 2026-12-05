@@ -222,7 +222,7 @@ route_literals() {
 self="$(cd "$(dirname "$0")" && pwd)"
 registered() {
   [ -f names.json ] || return 0
-  jq -r -L "$self" --arg family "$1" 'include "names"; family_entries($family) | "\(.name)\t\(.key)"' names.json
+  jq -r -L "$self" --arg family "$1" 'include "names"; keyed_names($family) | "\(.name)\t\(.key)"' names.json
 }
 
 # Scripts and TypeScript sources, outside tests, spell no factory name: they
