@@ -13,7 +13,7 @@
 set -euo pipefail
 route="$1" runs="$2" cap="$3" next="$4"
 if ! grep -qxF -- "$route" <<< "$("$(dirname "$0")/../names" routes)"; then
-  echo "no: the run did not end in \`done\` or \`needs-human\`"
+  echo "no: the agent did not end the run on purpose, in \`done\` or a hand-back to a human"
   exit 1
 fi
 if [ "$((runs + 1))" -ge "$cap" ]; then

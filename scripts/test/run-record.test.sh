@@ -101,7 +101,7 @@ expect_output "implementer summary: cancelled before a route" "$(cat <<EOF
 - **PR:** none
 - **Outcome:** \`failed\` (job cancelled)
 - **Runs today:** 1 of 4, this one included
-- **Chained:** no: the run did not end in \`done\` or \`needs-human\`, or broke after
+- **Chained:** no: the agent did not end the run on purpose, in \`done\` or a hand-back to a human, or broke after
 - **Turns, tokens and cost:** no transcript
 - **Skills run:** unknown (no transcript)
 - **Transcript:** none (no execution file was uploaded)
@@ -124,7 +124,7 @@ expect_output "implementer summary: no facts at all" "$(cat <<EOF
 - **PR:** none
 - **Outcome:** \`failed\` (job unknown)
 - **Runs today:** 1 of unknown, this one included
-- **Chained:** no: the run did not end in \`done\` or \`needs-human\`, or broke after
+- **Chained:** no: the agent did not end the run on purpose, in \`done\` or a hand-back to a human, or broke after
 - **Turns, tokens and cost:** no transcript
 - **Skills run:** unknown (no transcript)
 - **Transcript:** none (no execution file was uploaded)
@@ -293,6 +293,18 @@ FACTS=("${implementer[@]}" ROUTE=checks-changed PR_NUMBER=13 ROUND=2)
 expect_output "implementer trace: a continued PR in a rework round, scored needs-human" \
   '{"task":"implementer","repo":"owner/target","ticket":"12","tickets":"","pr":"13","run_id":"4242","run_attempt":"1","run_url":"'"$url"'/4242","round":"2","outcome":"needs-human","verdict":"","skills":[]}' \
   attrs implementer
+FACTS=("${implementer[@]}" ROUTE=merge-conflict)
+expect_output "implementer trace: a finishing run's merge conflict is needs-human" '"needs-human"' \
+  attrs implementer .outcome
+# A route registered after run-record was written, which it doesn't score,
+# fails closed: a copy of the factory whose registry holds one more.
+mkdir -p "$tmp/unscored"
+cp -R "$here/.." "$tmp/unscored/scripts"
+jq '.routes.parked = "parked"' "$here/../../names.json" > "$tmp/unscored/names.json"
+FACTS=("${implementer[@]}" ROUTE=parked)
+run_record="$tmp/unscored/scripts/run-record" \
+  expect_output "implementer trace: a route run-record doesn't score is failed, not accepted" '"failed"' \
+  attrs implementer .outcome
 FACTS=("${implementer[@]}" JOB_STATUS=cancelled)
 expect_output "implementer trace: a broken run, no PR" \
   '{"task":"implementer","repo":"owner/target","ticket":"12","tickets":"","pr":"","run_id":"4242","run_attempt":"1","run_url":"'"$url"'/4242","round":"0","outcome":"failed","verdict":"","skills":[]}' \
