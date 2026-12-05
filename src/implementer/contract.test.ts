@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { routes } from "../names.ts";
 import { OUT_DIR, RUN_DIR } from "../run-dirs.ts";
 import { readOutcome, ticketClasses } from "./outcome.ts";
 import { ROUTES } from "./route.ts";
@@ -13,7 +14,6 @@ const root = resolve(import.meta.dirname, "../..");
 const skill = readFileSync(resolve(root, "skills/implementer/SKILL.md"), "utf8");
 const workflow = readFileSync(resolve(root, ".github/workflows/implementer.yml"), "utf8");
 const entrypoint = readFileSync(resolve(root, "src/implementer/main.ts"), "utf8");
-const shouldChain = readFileSync(resolve(root, "scripts/implementer/should-chain"), "utf8");
 const chainScript = readFileSync(resolve(root, "scripts/implementer/chain"), "utf8");
 const runRecord = readFileSync(resolve(root, "scripts/run-record"), "utf8");
 
@@ -68,23 +68,18 @@ test("the route mode leaves the hand-back step the files it reads", () => {
   }
 });
 
-test("every route the workflow and should-chain act on is one the route module returns, and each is acted on", () => {
-  const routes: readonly string[] = ROUTES;
+// check-conventions keeps every route the workflow names a registered one;
+// this keeps the workflow acting on each.
+test("the workflow acts on every route in the registry", () => {
   const inWorkflow = new Set([...workflow.matchAll(/steps\.outcome\.outputs\.route == '([^']*)'/g)].map((m) => m[1]));
-  const inChain = new Set(/^ {2}(done[^)]*)\) ;;$/m.exec(shouldChain)?.[1]?.split("|"));
-  for (const route of [...inWorkflow, ...inChain]) assert.ok(route && routes.includes(route), `unknown route ${route}`);
   // A failed run exits the step, so no route output is ever `failed`.
-  assert.deepEqual([...inWorkflow].sort(), routes.filter((r) => r !== "failed").sort());
-  assert.deepEqual([...inChain].sort(), routes.filter((r) => r !== "failed").sort());
+  assert.deepEqual([...inWorkflow].sort(), Object.values(routes).sort());
 });
 
-test("run-record reads and words every route the route module returns", () => {
-  const routes: readonly string[] = ROUTES;
-  const read = /case "\$\{ROUTE:-\}" in ([^)]*)\) end="\$ROUTE" ;; esac/.exec(runRecord)?.[1]?.split("|");
-  assert.deepEqual(read?.sort(), routes.filter((r) => r !== "failed").sort());
+test("run-record words every route the route module returns", () => {
   // Each has its own Outcome line, `failed` and the usage limit included.
   const worded = [...runRecord.matchAll(/^ {4}implementer:([a-z-]+)\) /gm)].map((m) => m[1]);
-  assert.deepEqual(worded.sort(), [...routes, "usage-limited"].sort());
+  assert.deepEqual(worded.sort(), [...ROUTES, "usage-limited"].sort());
 });
 
 test("the pick step and the chain script pick with the same module, from every open issue", () => {

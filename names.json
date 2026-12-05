@@ -3,5 +3,11 @@
   "branches": {
     "issue": "agent/issue-",
     "spec": "agent/spec-"
+  },
+  "routes": {
+    "done": "done",
+    "needsHuman": "needs-human",
+    "checksChanged": "checks-changed",
+    "mergeConflict": "merge-conflict"
   }
 }

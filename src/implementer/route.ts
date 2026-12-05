@@ -12,15 +12,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { exec } from "../exec.ts";
+import { routes } from "../names.ts";
 import { OUT_DIR, RUN_DIR } from "../run-dirs.ts";
 import { readOutcome, ticketClasses } from "./outcome.ts";
 
 /**
- * Every route a run can take. `checks-changed` and `merge-conflict` (a
- * finishing run that couldn't merge the default branch in) are hand-backs to
- * a human, as `needs-human` is; `failed` fails the run.
+ * Every route a run can take: the names registry's, which a run the agent
+ * ended on purpose takes, and `failed`, which fails the run. `checks-changed`
+ * and `merge-conflict` (a finishing run that couldn't merge the default
+ * branch in) are hand-backs to a human, as `needs-human` is.
  */
-export const ROUTES = ["done", "needs-human", "checks-changed", "merge-conflict", "failed"] as const;
+export const ROUTES: readonly string[] = [...Object.values(routes), "failed"];
 export type Route = (typeof ROUTES)[number];
 
 export interface RunToRoute {
@@ -76,19 +78,19 @@ export async function routeRun(r: RunToRoute): Promise<Routed> {
   const out = (name: string) => readFile(join(r.repoDir, OUT_DIR, name), "utf8").catch(() => undefined);
 
   const conflicts = r.finish?.conflicts ?? [];
-  if (conflicts.length > 0) return { route: "merge-conflict", problems: [], warnings: [], conflicts };
+  if (conflicts.length > 0) return { route: routes.mergeConflict, problems: [], warnings: [], conflicts };
 
   const reading = readOutcome(await out("outcome.json"), await ticketClasses(r.factoryDir));
   if (!reading.ok) return { route: "failed", problems: [reading.problem], warnings: [] };
   if (reading.outcome.outcome === "needs-human") {
-    return { route: "needs-human", problems: [], warnings: [], comment: reading.outcome.comment };
+    return { route: routes.needsHuman, problems: [], warnings: [], comment: reading.outcome.comment };
   }
 
   // The whole PR, not just this run's commits, must leave the commands it is
   // judged by as the default branch defines them. A retry can't fix that, so
   // it goes to a human rather than failing the run.
   const checksDiff = await checksSectionDiff(r);
-  if (checksDiff !== undefined) return { route: "checks-changed", problems: [], warnings: [], checksDiff };
+  if (checksDiff !== undefined) return { route: routes.checksChanged, problems: [], warnings: [], checksDiff };
 
   const problems: string[] = [];
   const missing = prBodyMissing(await out("pr-body.md"), r.ticket);
@@ -106,7 +108,7 @@ export async function routeRun(r: RunToRoute): Promise<Routed> {
 
   // Uncommitted edits are never pushed, which is the agent's loss, not a broken contract.
   const dirty = (await git("status", "--porcelain", "--ignore-submodules=all")) !== "";
-  return { route: "done", problems: [], warnings: dirty ? ["Uncommitted changes left by the agent are not pushed."] : [] };
+  return { route: routes.done, problems: [], warnings: dirty ? ["Uncommitted changes left by the agent are not pushed."] : [] };
 }
 
 /** What the PR body lacks of `Closes #<ticket>` and the required headings; `undefined` if there is none. */
