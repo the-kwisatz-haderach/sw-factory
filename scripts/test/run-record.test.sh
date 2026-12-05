@@ -108,9 +108,12 @@ expect_output "implementer summary: cancelled before a route" "$(cat <<EOF
 - **Langfuse:** not traced (the trace step didn't finish)
 EOF
 )" record summary implementer
-FACTS=("${implementer[@]}" USAGE_LIMITED=true JOB_STATUS=failure)
+FACTS=("${implementer[@]}" USAGE_LIMITED=true JOB_STATUS=failure QUEUE_LABEL=agent:ready)
 expect_output "implementer summary: the usage limit wins over the job's status" \
   "- **Outcome:** usage limit hit; \`agent:ready\` again for the next backstop" line Outcome summary implementer
+FACTS=("${implementer[@]}" USAGE_LIMITED=true JOB_STATUS=failure QUEUE_LABEL=agent:spec)
+expect_output "implementer summary: a usage-limited finishing run goes back to the label it was claimed from" \
+  "- **Outcome:** usage limit hit; \`agent:spec\` again for the next backstop" line Outcome summary implementer
 
 # Always exit 0: a missing fact reads as unknown, never a failed summary.
 FACTS=()
