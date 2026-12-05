@@ -2,7 +2,7 @@
 # Usage: run-record trace <task>
 #        run-record summary <task>
 # Records one agent run (docs/factory-design.md §11), whatever it ended in;
-# <task> is implementer, review, architecture-scan or explore. Run from the target
+# <task> is implementer, review, architecture-scan, explore or decompose. Run from the target
 # repo's checkout, by each task's last two steps.
 # - trace: writes the Langfuse trace's attributes to
 #   $RUNNER_TEMP/trace-attrs.json (scripts/langfuse/payloads reads them) and
@@ -12,7 +12,8 @@
 # - summary: prints the job summary's `### <Task> run` block.
 # Both read how the run ended the same way: the usage limit first, then the
 # job's status, then the implementer's route, review's outcome file (as the
-# post job will judge it), whether the scan filed or whether explore posted. The trace scores that as
+# post job will judge it), whether the scan filed, whether explore posted or
+# whether decompose filed or handed back. The trace scores that as
 # done, needs-human, failed or usage-limited, with review's verdict.
 #
 # The facts come in as environment variables; a missing one reads as
@@ -23,10 +24,12 @@
 #   trace review: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUN_URL FACTORY_SHA EXECUTION_FILE OUT_DIR JOB_STATUS USAGE_LIMITED TICKET PR_NUMBER BASE_TIP GH_TOKEN ALLOWLIST
 #   trace architecture-scan: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUN_URL FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED FILE_OUTCOME SCAN_SHA
 #   trace explore: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUN_URL FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED APPLY_OUTCOME HAND_BACK_OUTCOME TICKETS EXPLORE_SHA
-#   summary implementer: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE OUT_DIR JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL TICKET ROUTE PR_URL PR_NUMBER ROUND RUNS_TODAY DAILY_CAP CHAINED BASE_SHA
+#   trace decompose: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUN_URL FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED FILE_OUTCOME SPEC DECOMPOSE_SHA
+#   summary implementer: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE OUT_DIR JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL TICKET ROUTE PR_URL PR_NUMBER ROUND RUNS_TODAY DAILY_CAP CHAINED BASE_SHA QUEUE_LABEL
 #   summary review: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE OUT_DIR JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL TICKET PR_NUMBER HEAD_SHA BASE_TIP
 #   summary architecture-scan: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL FILE_OUTCOME SCAN_SHA DEFAULT_BRANCH
 #   summary explore: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL APPLY_OUTCOME HAND_BACK_OUTCOME TICKETS EXPLORE_SHA DEFAULT_BRANCH CHAINED
+#   summary decompose: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL FILE_OUTCOME SPEC DECOMPOSE_SHA DEFAULT_BRANCH RUNS_TODAY DAILY_CAP CHAINED
 # Facts that may be empty by design: USAGE_LIMITED (not limited), ROUTE (no
 # route yet), PR_URL and PR_NUMBER (no PR), ROUND (not a rework), CHAINED
 # (not chained), TICKET for review (a PR naming no ticket), ARTIFACT_URL (no
@@ -46,8 +49,8 @@ case "$mode" in
   *) echo "Unknown mode '$mode': trace or summary." >&2; exit 2 ;;
 esac
 case "$task" in
-  implementer|review|architecture-scan|explore) ;;
-  *) echo "Unknown task '$task': implementer, review, architecture-scan or explore." >&2; exit 2 ;;
+  implementer|review|architecture-scan|explore|decompose) ;;
+  *) echo "Unknown task '$task': implementer, review, architecture-scan, explore or decompose." >&2; exit 2 ;;
 esac
 temp="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 execution="${EXECUTION_FILE:-}"
@@ -59,6 +62,8 @@ filed="$temp/filed.txt"
 applied="$temp/applied.txt"
 # Written by explore's hand-back step: what it handed back, in one line.
 handed_back="$temp/handed-back.txt"
+# Written by decompose's filing step: what it filed or handed back, in one line.
+decomposed="$temp/decomposed.txt"
 
 # no_batch: whether this explore run's hand-back step ran with no ticket
 # Exploring, so it claimed nothing and started no session.
@@ -68,7 +73,7 @@ no_batch() {
 }
 
 # The one reading of how the run ended, into $end: usage-limited or failed;
-# for the implementer done, needs-human or checks-changed; for review pass or
+# for the implementer done, needs-human, checks-changed or merge-conflict; for review pass or
 # fail, the verdict the post job will post, with its status description in
 # $description; for the scan filed; for explore applied, or handed-back
 # when its only work was handing back architecture candidates.
@@ -86,10 +91,18 @@ read_ending() {
   if [ "$task" = "explore" ] && no_batch && [ "$HAND_BACK_OUTCOME" = "success" ] && [ -s "$handed_back" ]; then
     end=handed-back; return
   fi
+  # Filed sub-tickets, or a spec handed back, stay so, whatever broke after.
+  # scripts/decompose/route reads which from the filing's summary line.
+  if [ "$task" = "decompose" ] && [ "${FILE_OUTCOME:-}" = "success" ]; then
+    case "$("$here/decompose/route" "$decomposed" 2> /dev/null)" in
+      done) end=filed; return ;;
+      needs-human) end=needs-human; return ;;
+    esac
+  fi
   if [ "${JOB_STATUS:-}" != "success" ]; then return; fi
   case "$task" in
     implementer)
-      case "${ROUTE:-}" in done|needs-human|checks-changed) end="$ROUTE" ;; esac
+      case "${ROUTE:-}" in done|needs-human|checks-changed|merge-conflict) end="$ROUTE" ;; esac
       ;;
     review)
       local desc="$temp/run-record-description.txt" verdict
@@ -104,7 +117,7 @@ read_ending() {
 score() {
   case "$end" in
     usage-limited|failed|needs-human) echo "$end" ;;
-    checks-changed) echo "needs-human" ;;
+    checks-changed|merge-conflict) echo "needs-human" ;;
     done|filed|applied|handed-back) echo "done" ;;
     pass|fail) echo "done $end" ;;
   esac
@@ -113,10 +126,11 @@ score() {
 # The ending as the job summary's Outcome line reads.
 outcome_line() {
   case "$task:$end" in
-    implementer:usage-limited) echo "usage limit hit; \`agent:ready\` again for the next backstop" ;;
+    implementer:usage-limited) echo "usage limit hit; \`${QUEUE_LABEL:-agent:ready}\` again for the next backstop" ;;
     implementer:done) echo "\`done\`" ;;
     implementer:needs-human) echo "\`needs-human\`" ;;
     implementer:checks-changed) echo "\`needs-human\`: the branch changes \`CLAUDE.md\`'s \`## Checks\` section" ;;
+    implementer:merge-conflict) echo "\`needs-human\`: merging the default branch into the integration branch conflicts" ;;
     implementer:failed) echo "\`failed\` (job ${JOB_STATUS:-unknown}${ROUTE:+, after route \`$ROUTE\`})" ;;
     review:usage-limited) echo "usage limit hit; \`factory/review\` set to \`error\`, not a verdict" ;;
     review:pass|review:fail) echo "review verdict \`$end\`, which the post job sets as \`factory/review\` (\"$description\")" ;;
@@ -131,6 +145,9 @@ outcome_line() {
     explore:usage-limited) echo "usage limit hit; nothing posted, report-failure puts each ticket still \`agent:in-progress\` back in \`agent:explore\`" ;;
     explore:applied) head -n1 "$applied" ;;
     explore:handed-back) echo "nothing to explore; the architecture candidates were handed back" ;;
+    decompose:usage-limited) echo "usage limit hit; nothing filed, report-decompose-failure puts the spec back in \`agent:spec\`" ;;
+    decompose:filed|decompose:needs-human) head -n1 "$decomposed" ;;
+    decompose:failed) echo "\`failed\` (job ${JOB_STATUS:-unknown}); report-decompose-failure moves the spec to \`agent:failed\`" ;;
     explore:failed)
       if no_batch; then
         echo "\`failed\` (job ${JOB_STATUS:-unknown}) handing back the architecture candidates; no batch was claimed"
@@ -148,6 +165,7 @@ base() {
     review) echo "${BASE_TIP:-HEAD}" ;;
     architecture-scan) echo "${SCAN_SHA:-HEAD}" ;;
     explore) echo "${EXPLORE_SHA:-HEAD}" ;;
+    decompose) echo "${DECOMPOSE_SHA:-HEAD}" ;;
   esac
 }
 
@@ -177,6 +195,8 @@ trace() {
       ;;
     # A batch: in no session, its tickets an attribute of their own.
     explore) tickets="${TICKETS:-}" ;;
+    # In the spec's session, with its sub-ticket and finishing runs.
+    decompose) ticket="${SPEC:-}" ;;
   esac
   "$here/run-summary" --skills "$task" "$outcome_file" "$here/.." "${FACTORY_SHA:-}" "$(base)" "$execution" \
     > "$skills" 2> /dev/null || : > "$skills"
@@ -235,6 +255,18 @@ explore_lines() {
   echo "- **Outcome:** $(outcome_line)"
   if [ -s "$handed_back" ]; then echo "- **Hand-backs:** $(head -n1 "$handed_back")"; fi
   echo "- **Chained:** ${CHAINED:-no: the run did not post its findings, or broke after}"
+}
+
+decompose_lines() {
+  local runs="unknown"
+  if [[ "${RUNS_TODAY:-0}" =~ ^[0-9]{1,9}$ ]]; then runs=$((${RUNS_TODAY:-0} + 1)); fi
+  echo "### Decompose run"
+  echo
+  echo "- **Spec:** ${SPEC:+#}${SPEC:-unknown}"
+  echo "- **Decomposed:** \`${DECOMPOSE_SHA:-unknown}\` on ${DEFAULT_BRANCH:-unknown}"
+  echo "- **Outcome:** $(outcome_line)"
+  echo "- **Runs today:** $runs of ${DAILY_CAP:-unknown}, this one included"
+  echo "- **Chained:** ${CHAINED:-no: the run did not file or hand back, or broke after}"
 }
 
 summary() {

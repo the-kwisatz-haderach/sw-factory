@@ -18,8 +18,8 @@ if [ "${1:-}" = "--skills" ]; then skills_only=true; shift; fi
 task="$1" file="$2" factory="$3" sha="$4" base_sha="$5" execution="${6:-}"
 here="$(cd "$(dirname "$0")" && pwd)"
 case "$task" in
-  implementer|review|architecture-scan|explore) ;;
-  *) echo "Unknown task '$task': implementer, review, architecture-scan or explore." >&2; exit 2 ;;
+  implementer|review|architecture-scan|explore|decompose) ;;
+  *) echo "Unknown task '$task': implementer, review, architecture-scan, explore or decompose." >&2; exit 2 ;;
 esac
 if [ "$task" = "implementer" ] && [ -f "$file" ] && jq -e 'type == "object"' "$file" > /dev/null 2>&1; then
   outcome="$file"
@@ -34,7 +34,7 @@ fi
 reported="$([ -z "$outcome" ] || jq -r '.skills // [] | arrays | .[] | strings' "$outcome")"
 if [ -n "$execution" ] && called="$("$here/transcript-skills" "$execution" 2>/dev/null)"; then
   source="transcript"
-  called="$(grep -vxE 'factory:(implementer|review|architecture-scan|explore)' <<< "$called" || true)"
+  called="$(grep -vxE 'factory:(implementer|review|architecture-scan|explore|decompose)' <<< "$called" || true)"
 elif [ -n "$outcome" ]; then
   source="agent"
   called="$reported"

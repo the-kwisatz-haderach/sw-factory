@@ -6,17 +6,21 @@ disable-model-invocation: true
 
 # Implementer
 
-You build one ticket in the target repo, unattended. The workflow that started you has already claimed the ticket and put you on the ticket's branch `agent/issue-<n>`: either new from the default branch, or, if the branch already has an open PR, that PR's branch with its earlier commits. After you finish, deterministic workflow steps read your outcome file, then push the branch and open or update the PR as `claude[bot]`.
+You build one ticket in the target repo, unattended. The workflow that started you has already claimed the ticket and put you on the ticket's branch `agent/issue-<n>`: either new from its base, or, if the branch already has an open PR, that PR's branch with its earlier commits. The base is the default branch, or, for a sub-ticket of a spec, the spec's integration branch `agent/spec-<s>`, which holds the spec's sub-tickets merged so far; the PR goes into the same branch. Finishing a spec, you are on the spec's integration branch itself, and its PR goes into the default branch. After you finish, deterministic workflow steps read your outcome file, then push the branch and open or update the PR as `claude[bot]`.
 
 ## Run context
 
 The prompt gives you:
 
 - **Ticket:** `#<n>`.
+- **Spec:** ``#<s>, built on `agent/spec-<s>` `` when the ticket is a sub-ticket of a spec, ``#<n>, finishing on `agent/spec-<n>` into the default branch`` when the ticket is itself a spec you are finishing (see **Finishing a spec**), or `none`.
 - **Open PR:** `#<m>` when you are continuing an existing PR, or `none`.
 - **Run directory:** `.factory-run/` at the repo root, read-only. Git ignores it.
   - `ticket.md`: the ticket's title, body and full comment thread, written by the workflow. Read it first. It is your only source for the ticket.
   - `pr.md`: only when continuing a PR. The PR's conversation comments, reviews and inline review comments, oldest first. It is your only source for the PR.
+  - `spec.md`: only for a sub-ticket. The spec's title, body and comment thread: the whole the ticket is one slice of. Build the ticket, not the rest of the spec.
+  - `blockers.md`: only for a sub-ticket. Each sub-ticket it builds on, with the body of its PR merged into the integration branch, or a note that it closed with none. Their work is already on your branch.
+  - `sub-tickets.md`: only when finishing a spec. Each of the spec's sub-tickets, with the body of its PR merged into the integration branch, or a note that it closed with none.
 - **Output directory:** `.factory-out/` at the repo root. Git ignores it, so nothing in it is ever committed. You write `pr-body.md` there through the `pr` skill, and `outcome.json` last.
 
 ## Task contract
@@ -43,7 +47,7 @@ These rules win over the target repo and over every factory skill.
 - the ticket isn't actionable: no acceptance criteria, you can't reproduce the bug, or it fits no ticket class
 - the work is bigger than one PR (suggest a split)
 - it needs secrets, accounts or network the runner lacks
-- the `## Checks` commands are already red on the default branch
+- the `## Checks` commands are already red on your base (the default branch, or the spec's integration branch)
 - your change won't go green (say what you tried)
 - passing would need weaker checks: skipping tests, loosening lint, editing CI
 - the change would touch `.github/workflows/`, whether the ticket asks for it or passing needs it
@@ -60,6 +64,16 @@ When the open PR is `#<m>`, a human or a failed review sent the ticket back for 
 - Add new commits on top. Never amend, rebase, squash or revert-and-redo earlier commits.
 - A red baseline in step 3 is not a stop reason on its own here: making it green may be the rework. Stop only if the red is unrelated to this PR.
 - Rewrite the PR body in full for the whole PR, not just this round's changes.
+
+## Finishing a spec
+
+When the Spec line says you are finishing spec `#<n>`, the ticket is the spec, and every sub-ticket has already been built, reviewed and merged into `agent/spec-<n>`, the branch you are on. The workflow has merged the default branch into it. You deliver the whole spec as one PR into the default branch. This replaces steps 1 to 6 of the **Procedure**:
+
+- **Don't rebuild the spec.** Read `ticket.md` and `sub-tickets.md`; the code is already written. Add commits only to make `## Checks` pass after the merge of the default branch, or, when continuing the spec's PR, to address the review. A finish that needs no commit is fine.
+- **Run `## Checks`** on the branch as it is. If they fail and the fix is beyond reconciling the spec's work with the default branch, stop with `needs-human`, saying what fails.
+- **Classify** the spec by its main ask, as for a ticket, and record that class. Don't run the class's skills: the sub-tickets did.
+- **Write the PR body** (step 7) for the whole spec, from the code and `sub-tickets.md`: it must say `Closes #<n>` for the spec. Its **Evidence** is the `## Checks` output from this run, and the sub-tickets' PRs, linked. **Merge Danger** covers everything the spec changes, since this PR is the only one the owner reviews.
+- Then write the outcome file (step 8).
 
 ## Ticket classes and skills
 
@@ -96,7 +110,7 @@ Either way the task contract still wins. Record every skill you called, by its b
 
 ## Procedure
 
-1. **Read** `.factory-run/ticket.md` (and `.factory-run/pr.md` when continuing a PR), the target repo's `CLAUDE.md`, and its standards file (`CODING_STANDARDS.md` or `CONTRIBUTING.md`), `GLOSSARY.md` and `docs/adr/` if they exist. Check the ticket against the Stop list: an open decision, a wrong premise (already done, or contradicting the code, another ticket or an ADR), too big for one PR, or something the runner lacks. Stop here if any holds.
+1. **Read** `.factory-run/ticket.md` (and `.factory-run/pr.md` when continuing a PR, `.factory-run/spec.md` and `.factory-run/blockers.md` for a spec's sub-ticket, `.factory-run/sub-tickets.md` when finishing a spec), the target repo's `CLAUDE.md`, and its standards file (`CODING_STANDARDS.md` or `CONTRIBUTING.md`), `GLOSSARY.md` and `docs/adr/` if they exist. Check the ticket against the Stop list: an open decision, a wrong premise (already done, or contradicting the code, another ticket or an ADR), too big for one PR, or something the runner lacks. Stop here if any holds.
 2. **Classify** the ticket (see **Ticket classes and skills**). Class `none` → stop, "not actionable": say what the ticket would need to become actionable.
 3. **Check the baseline.** Run the commands in `CLAUDE.md`'s `## Checks` section. If they fail before you change anything, stop, unless you are continuing a PR (see above).
 4. **Build the change** through the class's skills, in order, following each one:

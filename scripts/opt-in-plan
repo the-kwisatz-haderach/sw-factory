@@ -84,14 +84,15 @@ program="$(cat <<'JQ'
     {name: "agent:in-review", color: "1d76db", description: "PR open; waiting on automated review or the owner"},
     {name: "agent:needs-human", color: "d93f0b", description: "Handed back: change the ticket, then re-add agent:ready"},
     {name: "agent:failed", color: "b60205", description: "The run broke; re-add agent:ready to retry"},
-    {name: "agent:explore", color: "5319e7", description: "Queued for explore: does it have merit, and is it an easy call?"}
+    {name: "agent:explore", color: "5319e7", description: "Queued for explore: does it have merit, and is it an easy call?"},
+    {name: "agent:spec", color: "006b75", description: "A spec being built whole: decomposed, built on its integration branch, one PR"}
   ];
 
   def labels:
     (.labels | map({key: (.name | ascii_downcase), value: {color: (.color | ascii_downcase), description}})
       | from_entries) as $have
     | [factory_labels[] | select($have[.name] != {color, description})] as $todo
-    | if $todo == [] then ok("The six agent: labels are in place.")
+    | if $todo == [] then ok("The seven agent: labels are in place.")
       else $todo[] | do("label"; "The \(.name) label is missing or differs from the factory's.") + .
       end;
 

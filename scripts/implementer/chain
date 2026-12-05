@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Usage: GH_TOKEN=<token> GH_REPO=<owner/repo> RUNS_TODAY=<n> DAILY_CAP=<n>
+#        DEFAULT_BRANCH=<branch> STUB_REF=<workflow ref> FACTORY_NODE=<node>
+#        RUNNER_TEMP=<dir> chain <route>
+# Chaining (docs/factory-design.md §10), for implementer.yml's two chain
+# steps: the implement job's after its route, the decompose job's after its
+# filing (scripts/decompose/route). A thin wrapper: the pick
+# (src/implementer/pick-main.ts) chooses the next job from every open issue
+# and PR, and should-chain decides from <route>, the day's runs, the cap and
+# that job; on a yes this dispatches the stub that started the run
+# (STUB_REF, "<owner>/<repo>/.github/workflows/<file>@<ref>") on the default
+# branch. Prints the job summary's Chained line, without its label. Exits 0
+# whether or not it chained, 1 when the dispatch failed, and non-zero with
+# nothing printed when a read broke.
+set -euo pipefail
+route="${1:?usage: chain <route>}"
+here="$(cd "$(dirname "$0")" && pwd)"
+gh api --paginate --slurp "repos/$GH_REPO/pulls?state=open&per_page=100" | jq 'add // []' > "$RUNNER_TEMP/open-prs.json"
+decision="$(gh api --paginate --slurp "repos/$GH_REPO/issues?state=open&per_page=100" \
+  | jq 'add // []' | "$FACTORY_NODE" "$here/../../src/implementer/pick-main.ts" "$RUNNER_TEMP/open-prs.json")"
+# The ticket to build, or the spec to finish or decompose.
+next="$(jq -r 'select(.action != "nothing") | .ticket // .spec' <<< "$decision")"
+if ! decision="$("$here/should-chain" "$route" "$RUNS_TODAY" "$DAILY_CAP" "$next")"; then
+  echo "$decision"
+  exit 0
+fi
+stub="${STUB_REF%%@*}"
+stub="${stub##*/}"
+if ! gh api -X POST "repos/$GH_REPO/actions/workflows/$stub/dispatches" -f ref="$DEFAULT_BRANCH" > /dev/null; then
+  echo "no: the dispatch failed"
+  exit 1
+fi
+echo "$decision; \`$stub\` dispatched on \`$DEFAULT_BRANCH\`"

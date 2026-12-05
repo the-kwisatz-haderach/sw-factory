@@ -158,6 +158,14 @@ explore
 5 6" \
   bash -c "$(declare -f spans span attr); tmp='$tmp'; s=\"\$(spans '$tmp/explore.ndjson' | jq -c 'select(.spanId == \"0000000000000001\")')\"; jq -r .name <<< \"\$s\"; attr langfuse.trace.tags <<< \"\$s\"; attr langfuse.session.id <<< \"\$s\"; attr langfuse.trace.metadata.tickets <<< \"\$s\""
 
+# A decompose run is in its spec's session.
+jq '.task = "decompose" | .ticket = "40" | .pr = "" | .round = ""' "$tmp/attrs.json" > "$tmp/decompose-attrs.json"
+"$payloads" "$tmp/run.json" "$tmp/decompose-attrs.json" > "$tmp/decompose.ndjson" 2> /dev/null
+expect_output "a decompose trace is named for its spec, tagged with the task, in the spec's session" "decompose #40
+decompose
+$(jq -r .repo "$tmp/attrs.json")#40" \
+  bash -c "$(declare -f spans span attr); tmp='$tmp'; s=\"\$(spans '$tmp/decompose.ndjson' | jq -c 'select(.spanId == \"0000000000000001\")')\"; jq -r .name <<< \"\$s\"; attr langfuse.trace.tags <<< \"\$s\"; attr langfuse.session.id <<< \"\$s\""
+
 # Cut short: a call with no result, and no result message.
 jq '.[0:3]' "$tmp/run.json" > "$tmp/cut.json"
 "$payloads" "$tmp/cut.json" "$tmp/attrs.json" > "$tmp/cut.ndjson" 2> /dev/null

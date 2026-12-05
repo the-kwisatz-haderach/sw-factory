@@ -61,6 +61,7 @@ check implementer.yml implement implementer
 check review.yml review review
 check architecture-scan.yml scan architecture-scan
 check explore.yml explore explore
+check implementer.yml decompose decompose
 
 # The scan's Outcome line is what its filing step wrote, in a file of its own.
 expect_status "the scan's filing step writes the file run-record reads" 0 \
@@ -79,5 +80,9 @@ expect_status "explore traces a run that only handed back candidates" 0 \
   grep -qF "steps.hand-back.outcome != 'skipped'" <<< "$(step "$(job explore.yml explore)" "Trace the run in Langfuse")"
 expect_status "and writes its job summary" 0 \
   grep -qF "env.CANDIDATES != ''" <<< "$(step "$(job explore.yml explore)" "Write the job summary")"
+# Decompose's, what its filing step wrote last.
+expect_status "decompose's filing step writes the file run-record reads" 0 \
+  grep -qF '> "$RUNNER_TEMP/decomposed.txt"' <<< "$(step "$(job implementer.yml decompose)" "File the sub-tickets")"
+expect_status "run-record reads that file" 0 grep -qx 'decomposed="$temp/decomposed.txt"' "$run_record"
 
 finish

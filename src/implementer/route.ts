@@ -16,10 +16,11 @@ import { OUT_DIR, RUN_DIR } from "../run-dirs.ts";
 import { readOutcome, ticketClasses } from "./outcome.ts";
 
 /**
- * Every route a run can take. `checks-changed` is a hand-back to a human,
- * as `needs-human` is; `failed` fails the run.
+ * Every route a run can take. `checks-changed` and `merge-conflict` (a
+ * finishing run that couldn't merge the default branch in) are hand-backs to
+ * a human, as `needs-human` is; `failed` fails the run.
  */
-export const ROUTES = ["done", "needs-human", "checks-changed", "failed"] as const;
+export const ROUTES = ["done", "needs-human", "checks-changed", "merge-conflict", "failed"] as const;
 export type Route = (typeof ROUTES)[number];
 
 export interface RunToRoute {
@@ -36,6 +37,19 @@ export interface RunToRoute {
    * never held this copy. A missing file means the default branch has none.
    */
   readonly defaultClaudeMd: string;
+  /**
+   * Finishing a spec: `ticket` is the spec, `branch` its integration branch
+   * and `baseSha` the branch after the default branch was merged in.
+   */
+  readonly finish?: {
+    /** The files the merge conflicted on: if any, no session ran. */
+    readonly conflicts: readonly string[];
+    /**
+     * The run opens the spec's PR, rather than continuing it: the
+     * integration branch already holds the work, so the agent may add none.
+     */
+    readonly opensPr: boolean;
+  };
 }
 
 export interface Routed {
@@ -48,6 +62,8 @@ export interface Routed {
   readonly comment?: string;
   /** The `## Checks` section's `diff -u`, default branch first, for `checks-changed`. */
   readonly checksDiff?: string;
+  /** The files a finishing run's merge conflicted on, for `merge-conflict`. */
+  readonly conflicts?: readonly string[];
 }
 
 /** Paths a run must never commit: the CI it is judged by, and the run directories. */
@@ -58,6 +74,9 @@ const PR_BODY_HEADINGS = ["Summary", "Evidence", "Merge Danger"];
 export async function routeRun(r: RunToRoute): Promise<Routed> {
   const git = async (...args: string[]) => (await exec(r.repoDir, "git", args)).trim();
   const out = (name: string) => readFile(join(r.repoDir, OUT_DIR, name), "utf8").catch(() => undefined);
+
+  const conflicts = r.finish?.conflicts ?? [];
+  if (conflicts.length > 0) return { route: "merge-conflict", problems: [], warnings: [], conflicts };
 
   const reading = readOutcome(await out("outcome.json"), await ticketClasses(r.factoryDir));
   if (!reading.ok) return { route: "failed", problems: [reading.problem], warnings: [] };
@@ -76,7 +95,7 @@ export async function routeRun(r: RunToRoute): Promise<Routed> {
   if (missing === undefined) problems.push("The agent wrote no PR body.");
   else if (missing.length > 0) problems.push(`The PR body is missing: ${missing.join(", ")}.`);
   if ((await git("rev-parse", "--abbrev-ref", "HEAD")) !== r.branch) problems.push(`The agent left branch ${r.branch}.`);
-  if (Number(await git("rev-list", "--count", `${r.baseSha}..HEAD`)) === 0) {
+  if (r.finish?.opensPr !== true && Number(await git("rev-list", "--count", `${r.baseSha}..HEAD`)) === 0) {
     problems.push("Outcome is 'done' but the agent made no commits.");
   }
   const forbidden = (await git("diff", "--name-only", r.baseSha, "HEAD"))
