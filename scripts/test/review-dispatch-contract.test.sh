@@ -10,7 +10,9 @@
 # only if the stub forwards `closed`, and which must not share the review's
 # group, where it would cancel a running review. A dispatch with `task:
 # explore` is explore's, so none of these dispatches sends `task`: with it,
-# the implementer would skip a chain or a rework.
+# the implementer would skip a chain or a rework. Merge, on a pass on a sub-PR,
+# chains with no inputs, so only the implementer takes it, and its merge,
+# close and dispatch go in that order: a refused merge stops the other two.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/lib.sh"
@@ -23,6 +25,7 @@ backstop="$(job review.yml backstop)"
 review="$(job review.yml review)"
 rework="$(job review.yml rework)"
 handback="$(job review.yml handback)"
+merge="$(job review.yml merge)"
 stub="$here/../../templates/factory.yml"
 
 expect_status "the backstop dispatches with the \`pr\` input" 0 \
@@ -43,7 +46,20 @@ expect_status "the review job refuses a dispatch with a ticket" 0 \
 chain="$(awk '/^      - name: Chain/ { s = 1; next } s && /^      - name: / { exit } s' <<< "$implement")"
 expect_status "the implementer chains with a dispatch with no inputs" 0 \
   grep -qE -- '/dispatches" -f ref="\$DEFAULT_BRANCH"; then$' <<< "$chain"
-for dispatcher in backstop rework chain; do
+expect_status "merge chains with a dispatch with no inputs" 0 \
+  grep -qE -- '/dispatches" -f ref="\$DEFAULT_BRANCH"; then$' <<< "$merge"
+expect_status "merge's dispatch sends no input, so review and rework don't take it" 1 \
+  grep -qF 'inputs[' <<< "$merge"
+expect_status "merge acts on a pass" 0 \
+  grep -qxF "    if: needs.post.outputs.verdict == 'pass'" <<< "$merge"
+expect_status "rework acts on a fail" 0 \
+  grep -qxF "    if: needs.post.outputs.verdict == 'fail'" <<< "$rework"
+# Merge, then close the sub-ticket, then dispatch: a refused merge fails the
+# step before the close and the dispatch.
+order="$(grep -noE 'pulls/\$PR_NUMBER/merge|gh issue close|/dispatches"' <<< "$merge" | cut -d: -f2 | tr '\n' ',')"
+expect_output "merge merges, then closes the sub-ticket, then dispatches" \
+  "pulls/\$PR_NUMBER/merge,gh issue close,/dispatches\"," echo "$order"
+for dispatcher in backstop rework chain merge; do
   expect_status "the $dispatcher dispatch sends no \`task\`" 1 grep -qF 'inputs[task]' <<< "${!dispatcher}"
 done
 for input in ticket pr round; do

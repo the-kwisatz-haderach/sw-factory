@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Usage: merge-skip <verdict> <reviewed-head-sha> <pr.json> <ticket.json>
+# Decides whether a reviewed PR is left unmerged (ADR 0002, §8.3). <pr.json>
+# is the PR as GET repos/<r>/pulls/<n> returns it; <ticket.json> is its ticket
+# as GET repos/<r>/issues/<n> returns it. Prints the reason to leave it, or
+# nothing if the factory merges it into its spec's integration branch: the
+# verdict is `pass`, the PR is open and still at the reviewed head, it comes
+# from an `agent/issue-` branch of this repo into an `agent/spec-<n>` branch,
+# and its ticket is open and a sub-ticket of spec <n>. Every PR into the
+# default branch, the spec's own PR among them, is the owner's to merge.
+# Exits 1 if either file isn't what it should be, so an API error never reads
+# as "go on".
+set -euo pipefail
+verdict="$1" head_sha="$2" pr="$3" ticket="$4"
+jq -rn --arg verdict "$verdict" --arg head "$head_sha" --slurpfile pr "$pr" --slurpfile ticket "$ticket" '
+  $pr[0] as $pr | $ticket[0] as $ticket
+  | if ($pr.state | type) != "string" or ($pr.head.sha | type) != "string"
+      or ($pr.head.ref | type) != "string" or ($pr.base.ref | type) != "string"
+      or ($ticket.state | type) != "string"
+    then error("not a PR and a ticket") else . end
+  | ($pr.base.ref | capture("^agent/spec-(?<spec>[0-9]+)$").spec // null) as $spec
+  | if $verdict != "pass" then
+      "Review verdict on PR #\($pr.number) is `\($verdict)`; nothing to merge."
+    elif $pr.state != "open" then
+      "PR #\($pr.number) is \($pr.state); nothing to merge."
+    elif $pr.head.sha != $head then
+      "PR #\($pr.number) moved on from \($head); its new head gets its own review."
+    elif $spec == null then
+      "PR #\($pr.number) is into `\($pr.base.ref)`, not a spec'"'"'s integration branch; the owner merges it."
+    elif ($pr.head.ref | startswith("agent/issue-") | not)
+      or $pr.head.repo.full_name != $pr.base.repo.full_name then
+      "PR #\($pr.number) is not an agent PR of this repo; the owner merges it."
+    elif $ticket.state != "open" then
+      "Ticket #\($ticket.number) is \($ticket.state); nothing to merge."
+    elif ($ticket.parent_issue_url // "" | endswith("/issues/\($spec)") | not) then
+      "Ticket #\($ticket.number) is not a sub-ticket of spec #\($spec); the owner merges PR #\($pr.number)."
+    else empty end' 2>/dev/null || exit 1
