@@ -80,7 +80,7 @@ flowchart TD
 
 ## 1. Problem and standing constraints
 
-**Problem:** ready tickets that nobody builds, and their PRs waiting for review. So v1 has two tasks, **implementer** and **automated review**, and a human reviews every PR. An **architecture scan** ([§8a](#8a-task-architecture-scan)) and **explore** ([§8b](#8b-task-explore)) came after; decompose comes later.
+**Problem:** ready tickets that nobody builds, and their PRs waiting for review. So v1 has two tasks, **implementer** and **automated review**, and a human reviews every PR into the default branch (a sub-PR into a spec's integration branch is merged on a review pass, [ADR 0002](adr/0002-sub-prs-merge-into-the-integration-branch.md)). An **architecture scan** ([§8a](#8a-task-architecture-scan)) and **explore** ([§8b](#8b-task-explore)) came after; decompose comes later.
 
 **Standing constraints:**
 
@@ -467,7 +467,9 @@ Decided in [#11](https://github.com/the-kwisatz-haderach/sw-factory/issues/11) a
 
 ### 3. What does it trigger next?
 
-- **Pass:** nothing. The ticket stays `agent:in-review` and waits for human review. There's no auto-merge.
+- **Pass** on a PR into the default branch: nothing. The ticket stays `agent:in-review` and waits for human review. There's no auto-merge into the default branch.
+- **Pass** on a **sub-PR**, one into a spec's integration branch `agent/spec-<n>` ([ADR 0002](adr/0002-sub-prs-merge-into-the-integration-branch.md)): the factory merges it, closes its sub-ticket and chains. The target repo's PR CI isn't awaited.
+  - **Built ([#81](https://github.com/the-kwisatz-haderach/sw-factory/issues/81)):** a `merge` job in `review.yml` runs after `post` sets `success`, one per PR at a time. `scripts/review/merge-skip` decides: it acts only on a `pass` on a PR still open at the reviewed head, from an `agent/issue-*` branch of the repo itself into `agent/spec-<n>`, whose ticket is open and a sub-issue of spec `<n>`. Every PR into the default branch, the spec's own among them, is left to the owner. The job then, in order: merges the PR with a merge commit at the reviewed head's SHA (`PUT pulls/<n>/merge` with `sha`, so a later push can't merge unreviewed); closes the sub-ticket as completed, with a comment linking the merge commit and the run, and removes `agent:in-review` (a sub-PR's `Closes #<n>` closes nothing on a merge into a non-default branch); and dispatches the stub with **no inputs**, which only the implementer's chaining takes. A refused merge (a conflict) closes and dispatches nothing: the sub-ticket goes to `agent:needs-human` with a comment, and the run fails. A failed dispatch fails the run and leaves the next build to the daily backstop. The merge, close and label writes use `GITHUB_TOKEN`, so start no runs: no review, and no handback.
 - **Fail:** rework, which is **not a separate task**.
   - A step swaps the ticket's label to `agent:ready` (`github-actions[bot]`) and fires the implementer through `workflow_dispatch` with ticket, PR and round. Label writes start no runs, but `workflow_dispatch` does.
   - The implementer continues the PR branch and reads the review comments. Its push starts a new review.
@@ -476,7 +478,7 @@ Decided in [#11](https://github.com/the-kwisatz-haderach/sw-factory/issues/11) a
 
 ### 4. Where does a human re-enter?
 
-- Human review of the PR, or a ticket in `agent:needs-human` after the cap.
+- Human review of a PR into the default branch, or a ticket in `agent:needs-human` after the cap or a refused sub-PR merge.
 - The way back in is re-adding `agent:ready` on the ticket, which **resets the rework cap**.
 - The owner pushing to the PR branch also starts a review.
 
@@ -600,11 +602,11 @@ Decided in [#19](https://github.com/the-kwisatz-haderach/sw-factory/issues/19), 
 | --- | --- |
 | Automated checks | `## Checks` run by the agent; the target repo's PR CI is the gate |
 | Automated review | `factory/review` on every push to an agent PR |
-| Human review | the owner reviews and merges every PR; no auto-merge |
+| Human review | the owner reviews and merges every PR into the default branch; no auto-merge there. A sub-PR is merged into its spec's integration branch on a review pass ([ADR 0002](adr/0002-sub-prs-merge-into-the-integration-branch.md)) |
 | Backstop | daily, 02:00 UTC: implementer pickup, re-review of unruled SHAs, and an explore run when any ticket is Exploring |
 | Architecture scan | every other day, 03:00 UTC (`0 3 */2 * *`), plus a dispatch by hand; skipped while any architecture candidate is open; at most 2 candidates filed per scan; not counted in the daily cap |
 | Explore | on `agent:explore`, the 02:00 backstop and its own chaining; a batch of at most **5** Exploring tickets, oldest first; not counted in the daily cap |
-| Chaining | implementer: after `done` or `needs-human` only, and only if an `agent:ready` ticket remains and the cap isn't hit; explore: after a run that posted its findings, while an `agent:explore` ticket remains, by a dispatch with `task: explore`; never after a failed, cancelled or usage-limited run |
+| Chaining | implementer: after `done` or `needs-human` only, and only if an `agent:ready` ticket remains and the cap isn't hit; explore: after a run that posted its findings, while an `agent:explore` ticket remains, by a dispatch with `task: explore`; review: after merging a sub-PR into its integration branch, by a dispatch with no inputs; never after a failed, cancelled or usage-limited run |
 | Daily cap | **4 implementer runs per target repo per UTC day**, counting every kind of run that claimed a ticket, explore runs aside, one constant (`DAILY_CAP`) in the reusable workflow; at the cap, exit before claiming |
 | Rework cap | 2 automatic rounds, then `agent:needs-human` |
 | Timeouts | implementer job **45** min (Claude step 40); review job **15** min (Claude step 12); architecture scan job **20** min (agent step 18, session aborted at 17); explore job **20** min (agent step 18, session aborted at 17); bookkeeping and follow-up jobs **5** min; no `--max-turns` |
