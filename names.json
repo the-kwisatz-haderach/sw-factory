@@ -1,0 +1,7 @@
+{
+  "$comment": "The names registry: the one place the factory's names are spelled. Read it through scripts/names (shell), scripts/names.jq (jq) or src/names.ts (TypeScript); scripts/check-conventions rejects a name spelled anywhere else. Each family maps a key to its name.",
+  "branches": {
+    "issue": "agent/issue-",
+    "spec": "agent/spec-"
+  }
+}

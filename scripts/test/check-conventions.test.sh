@@ -182,4 +182,50 @@ printf '#!/usr/bin/env bash\n. "$here/lib.sh"\ngh issue create --title t\nfinish
 expect_status "an allowlisted script and a test file may write" 0 "$check" "$tmp"
 rm "$tmp/scripts/opt-in" "$tmp/scripts/test/stub.test.sh"
 
+# Factory names: a branch prefix is spelled only in the registry (names.json).
+printf '{"branches": {"issue": "agent/issue-", "spec": "agent/spec-"}}\n' > "$tmp/names.json"
+writer scripts/task/branch 'branch="agent/issue-$1"'
+expect_output "a branch-prefix literal in a script is named, with the registry key to use" \
+  "scripts/task/branch:4: spells the branch prefix 'agent/issue-'; read it from the registry as branches.issue (scripts/names)" \
+  "$check" "$tmp"
+writer scripts/task/branch 'branch="$("$here/../names" branches.issue)$1"'
+expect_status "the same script reading the prefix through the helper passes" 0 "$check" "$tmp"
+writer scripts/task/branch '# Reads the <n> of an agent/issue-<n> branch.
+branch="$1"'
+expect_status "a comment naming a prefix passes" 0 "$check" "$tmp"
+writer scripts/task/branch 'branch="agent/fix-$1"'
+expect_output "an unregistered prefix in a script is named" \
+  "scripts/task/branch:4: spells the branch prefix 'agent/fix-', which isn't registered; add it to names.json and read it from there" \
+  "$check" "$tmp"
+rm "$tmp/scripts/task/branch"
+
+# put <path> <content>: a plain file under the fixture root.
+put() { mkdir -p "$(dirname "$tmp/$1")"; printf '%s\n' "$2" > "$tmp/$1"; }
+put src/task/pick.ts '// The spec'"'"'s branch, agent/spec-<n>.
+export const integrationBranch = (spec: number) => `agent/spec-${spec}`;'
+expect_output "a branch-prefix literal in a TypeScript source is named" \
+  "src/task/pick.ts:2: spells the branch prefix 'agent/spec-'; read it from the registry as branches.spec (src/names.ts)" \
+  "$check" "$tmp"
+rm "$tmp/src/task/pick.ts"
+
+put .github/workflows/review.yml "jobs:
+  review:
+    if: startsWith(github.event.pull_request.head.ref, 'agent/issue-') || startsWith(github.event.pull_request.head.ref, 'agent/spec-')"
+expect_status "registered prefixes in a workflow pass" 0 "$check" "$tmp"
+put .github/workflows/review.yml "jobs:
+  review:
+    if: startsWith(github.event.pull_request.head.ref, 'agent/isue-')"
+expect_output "an unregistered prefix in a workflow is named" \
+  ".github/workflows/review.yml:3: the branch prefix 'agent/isue-' isn't registered in names.json" \
+  "$check" "$tmp"
+rm "$tmp/.github/workflows/review.yml"
+
+script scripts/test/branch.test.sh '#!/usr/bin/env bash
+. "$here/lib.sh"
+expect_output "a branch" agent/issue-1 echo agent/issue-1
+finish'
+put src/task/pick.test.ts 'assert.equal(integrationBranch(4), "agent/spec-4");'
+expect_status "test files, and the registry itself, may spell a prefix" 0 "$check" "$tmp"
+rm "$tmp/scripts/test/branch.test.sh" "$tmp/src/task/pick.test.ts"
+
 finish

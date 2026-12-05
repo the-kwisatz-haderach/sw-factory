@@ -735,7 +735,7 @@ jobs:
           # A spec's PR comes from its integration branch, which keeps the
           # spec's work: re-adding `agent:spec` finishes it again from there.
           retry="Re-add \`agent:ready\` for a fresh attempt from the default branch, or close the ticket."
-          if [[ "$HEAD_REF" == agent/spec-* ]]; then
+          if [[ "$HEAD_REF" == "$("$factory/scripts/names" branches.spec)"* ]]; then
             retry="Re-add \`agent:spec\` to finish the spec again from \`$HEAD_REF\`, which keeps its sub-tickets' work, or close the spec."
           fi
           gh issue comment "$ticket" --body-file - <<EOF
