@@ -22,6 +22,11 @@
 # After REWORK_CAP automatic rounds since the owner last added `agent:ready`,
 # the ticket goes to `agent:needs-human` instead.
 #
+# A `pass` on a sub-PR, one into a spec's integration branch `agent/spec-<n>`,
+# merges it there, closes its sub-ticket and dispatches the implementer to
+# chain (ADR 0002). A pass on a PR into the default branch does nothing: the
+# owner reviews and merges it.
+#
 # The daily backstop (`schedule`, §8.1) re-reviews every open agent PR whose
 # head SHA has no verdict, `success` or `failure`: it dispatches the stub once
 # per PR with the `pr` input, so each backstop review is a run of its own,
@@ -398,7 +403,7 @@ jobs:
     permissions:
       statuses: write
       id-token: write
-    # Read by rework, which acts on a `fail`.
+    # Read by rework, which acts on a `fail`, and merge, which acts on a `pass`.
     outputs:
       verdict: ${{ steps.post.outputs.verdict }}
       review_url: ${{ steps.post.outputs.review_url }}
@@ -569,6 +574,107 @@ jobs:
             exit 1
           fi
           echo "Rework round $count of $REWORK_CAP: ticket #$TICKET is \`agent:ready\` again and \`$stub\` dispatched." \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # A `pass` on a sub-PR merges it into its spec's integration branch, closes
+  # its sub-ticket and chains to the next run (ADR 0002, §8.3); no agent runs
+  # here. Only a passed PR still open at the reviewed head, from an
+  # `agent/issue-` branch of this repo into `agent/spec-<n>`, whose ticket is
+  # an open sub-ticket of spec <n>, is merged (scripts/review/merge-skip):
+  # every PR into the default branch, the spec's own among them, is the
+  # owner's. The target repo's PR CI isn't awaited. A merge commit, so each
+  # slice stays visible in the spec's PR, made at the reviewed head's SHA, so
+  # a push after the review can't be merged unreviewed. The merge comes first:
+  # a refused one hands the sub-ticket to the owner and closes and dispatches
+  # nothing. A sub-PR's `Closes #<ticket>` closes nothing on a merge into a
+  # branch other than the default, so the close is explicit. The dispatch has
+  # no inputs, which only the implementer's chaining takes. GITHUB_TOKEN's
+  # merge, close and label writes start no runs; its dispatch does (§13 item
+  # 6). One merge per PR at a time, so a re-delivered pass finds the PR
+  # merged.
+  merge:
+    needs: [review, post]
+    if: needs.post.outputs.verdict == 'pass'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: merge-${{ needs.review.outputs.pr_number }}
+      cancel-in-progress: false
+    permissions:
+      actions: write
+      contents: write
+      issues: write
+      pull-requests: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}
+      STUB_REF: ${{ github.workflow_ref }}
+      TICKET: ${{ needs.review.outputs.ticket }}
+      PR_NUMBER: ${{ needs.review.outputs.pr_number }}
+      HEAD_SHA: ${{ needs.review.outputs.head_sha }}
+      VERDICT: ${{ needs.post.outputs.verdict }}
+    steps:
+      - name: Check out the factory plugin
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .factory-plugin
+          persist-credentials: false
+
+      - name: Merge the sub-PR, close its sub-ticket and chain
+        run: |
+          set -o pipefail
+          factory=.factory-plugin
+          # Each early end, said in the log and the job summary.
+          end_with() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
+          gh api "repos/$GH_REPO/pulls/$PR_NUMBER" > "$RUNNER_TEMP/pr.json"
+          gh api "repos/$GH_REPO/issues/$TICKET" > "$RUNNER_TEMP/ticket.json"
+          # Captured first, so a PR or ticket that couldn't be read fails the
+          # step rather than reading as "go on".
+          reason="$("$factory/scripts/review/merge-skip" "$VERDICT" "$HEAD_SHA" \
+            "$RUNNER_TEMP/pr.json" "$RUNNER_TEMP/ticket.json")"
+          [ -z "$reason" ] || end_with "$reason"
+          base="$(jq -r .base.ref "$RUNNER_TEMP/pr.json")"
+
+          if ! merged="$(gh api -X PUT "repos/$GH_REPO/pulls/$PR_NUMBER/merge" \
+              -f merge_method=merge -f sha="$HEAD_SHA" --jq .sha)"; then
+            gh issue comment "$TICKET" --body-file - <<EOF
+          The automated review passed PR #$PR_NUMBER, but merging it into \`$base\` was refused (a conflict, or the PR changed), so the ticket comes back to you. The tickets it blocks wait until it is closed.
+
+          Merge the PR into \`$base\` and close the ticket, or re-add \`agent:ready\` for a fresh attempt.
+
+          Run: $RUN_URL
+          EOF
+            gh issue edit "$TICKET" --remove-label agent:in-review --add-label agent:needs-human
+            echo "::error::Merging PR #$PR_NUMBER into $base was refused; ticket #$TICKET handed to a human."
+            exit 1
+          fi
+
+          body="$(cat <<EOF
+          The automated review passed PR #$PR_NUMBER, so the factory merged it into \`$base\` as $GITHUB_SERVER_URL/$GH_REPO/commit/$merged and closed this sub-ticket (ADR 0002).
+
+          Run: $RUN_URL
+          EOF
+          )"
+          gh issue close "$TICKET" --reason completed --comment "$body"
+          gh issue edit "$TICKET" --remove-label agent:in-review
+
+          # STUB_REF is "<owner>/<repo>/.github/workflows/<file>@<ref>".
+          stub="${STUB_REF%%@*}"
+          stub="${stub##*/}"
+          # A failed dispatch leaves the next run to the implementer's daily
+          # backstop.
+          if ! gh api -X POST "repos/$GH_REPO/actions/workflows/$stub/dispatches" -f ref="$DEFAULT_BRANCH"; then
+            echo "::error::Merged PR #$PR_NUMBER and closed #$TICKET, but could not dispatch the next run; it waits for the daily backstop."
+            exit 1
+          fi
+          echo "Merged PR #$PR_NUMBER into \`$base\` ($merged), closed #$TICKET and dispatched \`$stub\`." \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
   # An agent PR closed without merging hands its ticket back to the owner (§5

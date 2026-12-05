@@ -86,6 +86,10 @@ test("the pick step and the chain step pick with the same module, from every ope
     assert.ok(step.includes('| "$FACTORY_NODE" "$FACTORY/src/implementer/pick-main.ts" "$RUNNER_TEMP/open-prs.json")"'), step);
   }
   assert.ok(!workflow.includes("pick-ticket"));
+  // Every call of the pick, the decompose job's chain step's included, reads the open PRs.
+  const calls = [...workflow.matchAll(/src\/implementer\/pick-main\.ts"([^\n]*)/g)].map((m) => m[1]);
+  assert.ok(calls.length >= 3, String(calls.length));
+  for (const rest of calls) assert.equal(rest, ' "$RUNNER_TEMP/open-prs.json")"');
 });
 
 test("the pick step readies what the pick says, then builds from its base into its PR target", () => {

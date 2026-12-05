@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Usage: GH_TOKEN=<token> GH_REPO=<owner/repo> file <plan.json>
+# Makes the decompose task's writes (docs/factory-design.md §8c): the plan
+# src/decompose/plan.ts decided, {ok: true, spec, tickets: [{title, body,
+# blockedBy}], comment, remove, add}. Per ticket, in order: creates the issue,
+# makes it a sub-issue of the spec by its database id, adds a `blocked_by`
+# edge to each earlier ticket it names (a 1-based position in the plan), by
+# that ticket's database id, and labels it `agent:ready` last, so the pick
+# never sees a Ready ticket before its parent link and blockers exist. Then
+# it posts the comment on the spec and moves the spec's label. Prints each
+# ticket as it is filed, the spec's move and, last, a one-line summary.
+# The plan decides; this only writes. Exits 2 on a plan that isn't one,
+# before any write, and 1 at the first write GitHub refuses, leaving the
+# rest unwritten.
+set -euo pipefail
+plan="${1:-}"
+if [ -z "$plan" ] || ! jq -e '
+    .ok == true and (.spec | type) == "number" and (.comment | type) == "string"
+    and (.remove | type) == "string" and (.add | type) == "string" and (.tickets | type) == "array"
+    and all(.tickets | to_entries[]; .key as $i | .value
+      | (.title | type) == "string" and (.body | type) == "string" and (.blockedBy | type) == "array"
+        and all(.blockedBy[]; type == "number" and . >= 1 and . <= $i))' "$plan" > /dev/null 2>&1; then
+  echo "usage: file <plan.json>, an accepted decompose plan" >&2
+  exit 2
+fi
+
+# joined <issue numbers...>: "#1, #2".
+joined() { printf '#%s, ' "$@" | sed 's/, $//'; }
+
+spec="$(jq -r .spec "$plan")"
+ids=() numbers=()
+# The tickets come in on fd 3, so no gh call in the loop can read them off stdin.
+while IFS= read -r ticket <&3; do
+  created="$(jq -c '{title, body}' <<< "$ticket" | gh api -X POST "repos/$GH_REPO/issues" --input -)"
+  id="$(jq -er .id <<< "$created")" number="$(jq -er .number <<< "$created")"
+  ids+=("$id") numbers+=("$number")
+  gh api -X POST "repos/$GH_REPO/issues/$spec/sub_issues" -F "sub_issue_id=$id" > /dev/null
+  blockers=()
+  for position in $(jq -r '.blockedBy[]' <<< "$ticket"); do
+    gh api -X POST "repos/$GH_REPO/issues/$number/dependencies/blocked_by" -F "issue_id=${ids[position - 1]}" > /dev/null
+    blockers+=("${numbers[position - 1]}")
+  done
+  gh issue edit "$number" --add-label agent:ready > /dev/null
+  line="Filed #$number: $(jq -r .title <<< "$ticket")"
+  if [ "${#blockers[@]}" -gt 0 ]; then line="$line, blocked by $(joined "${blockers[@]}")"; fi
+  echo "$line"
+done 3< <(jq -c '.tickets[]' "$plan")
+
+remove="$(jq -r .remove "$plan")" add="$(jq -r .add "$plan")"
+jq -r .comment "$plan" | gh issue comment "$spec" --body-file - > /dev/null
+gh issue edit "$spec" --remove-label "$remove" --add-label "$add" > /dev/null
+echo "Spec #$spec: $remove -> $add."
+if [ "${#numbers[@]}" -eq 0 ]; then
+  echo "Handed spec #$spec back to Needs human; filed nothing."
+else
+  echo "Filed ${#numbers[@]} sub-tickets of #$spec: $(joined "${numbers[@]}")."
+fi

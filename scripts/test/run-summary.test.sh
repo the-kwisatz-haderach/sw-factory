@@ -140,6 +140,11 @@ transcript "$tmp/t-explore.json" factory:explore
 expect_output "an explore run lists the transcript's skills, without the task skill" \
   "- **Skills run** (from the transcript): none" \
   bash -c "cd '$target' && '$run_summary' explore '$tmp/absent.json' '$factory' '$sha' '$base' '$tmp/t-explore.json'"
+# Nor has decompose.
+transcript "$tmp/t-decompose.json" factory:decompose
+expect_output "a decompose run lists the transcript's skills, without the task skill" \
+  "- **Skills run** (from the transcript): none" \
+  bash -c "cd '$target' && '$run_summary' decompose '$tmp/absent.json' '$factory' '$sha' '$base' '$tmp/t-decompose.json'"
 
 expect_status "an unknown task fails rather than reading as a review" 2 \
   "$run_summary" reveiw "$tmp/review.json" "$factory" "$sha" "$base"

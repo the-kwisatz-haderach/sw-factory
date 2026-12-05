@@ -321,6 +321,8 @@ function pickLine(picked: Pick): string {
       return `build #${picked.ticket} from ${picked.base}, PR into ${picked.prTarget}`;
     case "finish":
       return `finish spec #${picked.spec} on ${picked.base}, PR into ${picked.prTarget}`;
+    case "decompose":
+      return `decompose spec #${picked.spec} (dry-run it with src/decompose/main.ts --dry-run --repo <clone>)`;
     case "nothing":
       return "nothing to build";
   }

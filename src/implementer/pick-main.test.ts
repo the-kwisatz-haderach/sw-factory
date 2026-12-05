@@ -55,6 +55,11 @@ test("reads the open PRs from the file it is given, so a spec whose PR is open i
   assert.equal(run(issues, JSON.stringify([specPr])), '{"action":"nothing","ready":[]}\n');
 });
 
+test("prints a decompose as one line of JSON too", () => {
+  const spec = issue(7, "2026-11-07T10:00:00Z", "agent:spec", 0);
+  assert.equal(run(JSON.stringify([spec])), '{"action":"decompose","spec":7,"ready":[]}\n');
+});
+
 test("fails on input that isn't a list of issues or of PRs", () => {
   assert.throws(() => run('{"message": "Not Found"}'), /not a list of issues/);
   assert.throws(() => run("[]", '{"message": "Not Found"}'), /not a list of PRs/);

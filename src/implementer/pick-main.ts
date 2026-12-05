@@ -10,7 +10,8 @@
 //     Reads every open issue on stdin, every open PR from the file named, and
 //     the repo's default branch from DEFAULT_BRANCH, and prints the pick as
 //     one line of JSON:
-//     {"action":"finish","spec":<n>,"base":"agent/spec-<n>","prTarget":"<default>","queue":"agent:spec"|"agent:ready","ready":[<n>…]}
+//     {"action":"finish","spec":<n>,"base":"agent/spec-<n>","prTarget":"<default>","queue":"agent:spec"|"agent:ready","ready":[<n>…]},
+//     {"action":"decompose","spec":<n>,"ready":[<n>…]},
 //     {"action":"build","ticket":<n>,"spec":<n>|null,"base":"<branch>","prTarget":"<branch>","ready":[<n>…]}
 //     or {"action":"nothing","ready":[<n>…]}. Exits 1 on input that isn't a
 //     list of issues or of PRs, or without DEFAULT_BRANCH.
