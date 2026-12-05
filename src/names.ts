@@ -14,19 +14,27 @@ export interface BranchPrefixes {
 
 export const branches: BranchPrefixes = registry.branches;
 
-/** The routes of a run the agent ended on purpose (GLOSSARY: Route). */
+/**
+ * The routes of a run the agent ended on purpose (GLOSSARY: Route). Typed as
+ * the names themselves, so code comparing a route with an unregistered one
+ * fails the typecheck: a JSON import types them only as strings, so they are
+ * spelled here once more, and names.test.ts pins this type to names.json.
+ */
 export interface Routes {
   /** The work is pushed and the PR opened or continued. */
-  readonly done: string;
+  readonly done: "done";
   /** The agent handed the ticket back with a question or give-up reason. */
-  readonly needsHuman: string;
+  readonly needsHuman: "needs-human";
   /** A hand-back: the PR changes `CLAUDE.md`'s `## Checks` section. */
-  readonly checksChanged: string;
+  readonly checksChanged: "checks-changed";
   /** A hand-back: a finishing run couldn't merge the default branch in. */
-  readonly mergeConflict: string;
+  readonly mergeConflict: "merge-conflict";
 }
 
-export const routes: Routes = registry.routes;
+/** A route's name, as in `routes.done`. */
+export type RouteName = Routes[keyof Routes];
+
+export const routes = registry.routes as Routes;
 
 /** A ticket-state label's key, as in `ready` or `needsHuman`. */
 export type LabelKey = keyof typeof registry.labels;
