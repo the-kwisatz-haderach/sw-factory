@@ -24,4 +24,4 @@ if [ -z "$next" ]; then
   echo "no: no buildable \`agent:ready\` ticket, or spec to finish or decompose, remains"
   exit 1
 fi
-echo "yes: #$next is the next the pick would build or decompose"
+echo "yes: #$next is the next the pick would build, finish or decompose"

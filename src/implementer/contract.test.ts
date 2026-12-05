@@ -14,6 +14,7 @@ const skill = readFileSync(resolve(root, "skills/implementer/SKILL.md"), "utf8")
 const workflow = readFileSync(resolve(root, ".github/workflows/implementer.yml"), "utf8");
 const entrypoint = readFileSync(resolve(root, "src/implementer/main.ts"), "utf8");
 const shouldChain = readFileSync(resolve(root, "scripts/implementer/should-chain"), "utf8");
+const chainScript = readFileSync(resolve(root, "scripts/implementer/chain"), "utf8");
 
 test("the skill writes the PR body and the outcome file to the output directory", () => {
   assert.equal(OUT_DIR, ".factory-out");
@@ -76,20 +77,20 @@ test("every route the workflow and should-chain act on is one the route module r
   assert.deepEqual([...inChain].sort(), routes.filter((r) => r !== "failed").sort());
 });
 
-test("the pick step and the chain step pick with the same module, from every open issue", () => {
-  const steps = ["Pick the next job", "Chain to the next ready ticket"].map(
-    (name) => new RegExp(`- name: ${name}\\n([\\s\\S]*?)\\n\\n`).exec(workflow)?.[1] ?? "",
-  );
-  for (const step of steps) {
-    assert.ok(step.includes('"repos/$GH_REPO/issues?state=open&per_page=100"'), step);
-    assert.ok(step.includes('gh api --paginate --slurp "repos/$GH_REPO/pulls?state=open&per_page=100" | jq \'add // []\' > "$RUNNER_TEMP/open-prs.json"'), step);
-    assert.ok(step.includes('| "$FACTORY_NODE" "$FACTORY/src/implementer/pick-main.ts" "$RUNNER_TEMP/open-prs.json")"'), step);
+test("the pick step and the chain script pick with the same module, from every open issue", () => {
+  const pickStep = /- name: Pick the next job\n([\s\S]*?)\n\n/.exec(workflow)?.[1] ?? "";
+  for (const text of [pickStep, chainScript]) {
+    assert.ok(text.includes('"repos/$GH_REPO/issues?state=open&per_page=100"'), text);
+    assert.ok(text.includes('gh api --paginate --slurp "repos/$GH_REPO/pulls?state=open&per_page=100" | jq \'add // []\' > "$RUNNER_TEMP/open-prs.json"'), text);
   }
+  assert.ok(pickStep.includes('| "$FACTORY_NODE" "$FACTORY/src/implementer/pick-main.ts" "$RUNNER_TEMP/open-prs.json")"'));
+  assert.ok(chainScript.includes('| "$FACTORY_NODE" "$here/../../src/implementer/pick-main.ts" "$RUNNER_TEMP/open-prs.json")"'));
   assert.ok(!workflow.includes("pick-ticket"));
-  // Every call of the pick, the decompose job's chain step's included, reads the open PRs.
-  const calls = [...workflow.matchAll(/src\/implementer\/pick-main\.ts"([^\n]*)/g)].map((m) => m[1]);
-  assert.ok(calls.length >= 3, String(calls.length));
-  for (const rest of calls) assert.equal(rest, ' "$RUNNER_TEMP/open-prs.json")"');
+  // The pick runs in the pick step and, for every chain, in the chain script only.
+  assert.equal([...workflow.matchAll(/src\/implementer\/pick-main\.ts"/g)].length, 1);
+  assert.equal([...workflow.matchAll(/"\$FACTORY\/scripts\/implementer\/chain" "\$(ROUTE|route)"/g)].length, 2);
+  // Both jobs that chain record the Node the chain script runs the pick on.
+  assert.equal([...workflow.matchAll(/echo "FACTORY_NODE=\$/g)].length, 2);
 });
 
 test("the pick step readies what the pick says, then builds from its base into its PR target", () => {

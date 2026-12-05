@@ -366,7 +366,7 @@ decompose=(GH_REPO=owner/target GITHUB_RUN_ID=8181 GITHUB_RUN_ATTEMPT=1
   FACTORY_SHA=0123456789abcdef0123456789abcdef01234567 DECOMPOSE_SHA=HEAD DEFAULT_BRANCH=main
   JOB_STATUS=success USAGE_LIMITED= FILE_OUTCOME=success SPEC=40 RUNS_TODAY=1 DAILY_CAP=4
   ARTIFACT_NAME=decompose-transcript-1 ARTIFACT_URL=)
-FACTS=("${decompose[@]}" "CHAINED=yes: #41 is the next the pick would build or decompose; \`factory.yml\` dispatched on \`main\`")
+FACTS=("${decompose[@]}" "CHAINED=yes: #41 is the next the pick would build, finish or decompose; \`factory.yml\` dispatched on \`main\`")
 DECOMPOSED='Filed 3 sub-tickets of #40: #41, #42, #43.'
 expect_output "decompose summary: sub-tickets filed" "$(cat <<EOF
 ### Decompose run
@@ -375,7 +375,7 @@ expect_output "decompose summary: sub-tickets filed" "$(cat <<EOF
 - **Decomposed:** \`HEAD\` on main
 - **Outcome:** Filed 3 sub-tickets of #40: #41, #42, #43.
 - **Runs today:** 2 of 4, this one included
-- **Chained:** yes: #41 is the next the pick would build or decompose; \`factory.yml\` dispatched on \`main\`
+- **Chained:** yes: #41 is the next the pick would build, finish or decompose; \`factory.yml\` dispatched on \`main\`
 - **Turns, tokens and cost:** no transcript
 - **Skills run:** unknown (no transcript)
 - **Transcript:** none (no execution file was uploaded)

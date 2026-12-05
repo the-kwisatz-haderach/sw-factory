@@ -381,7 +381,7 @@ In order:
    - **`needs-human`:** post the agent's comment with the run link, and set `agent:needs-human`. No PR.
    - **No outcome file**, an unreadable one, an unknown outcome, a `done` without a ticket class, or a `needs-human` without a comment: the run counts as failed.
 9. **Always** (`if: always()`, once a ticket is claimed): upload the Langfuse trace and the transcript artifact, then write the job summary ([§11](#11-observability)). These run after a failed, timed-out or cancelled agent step, because the agent step's timeout (40 min) is shorter than the job's (45 min); see [§13](#13-verify-while-building) item 16 for the limit of that margin. A run that broke reads as outcome `failed` there.
-10. **Chain** after `done` or `needs-human` only ([§10](#10-brakes)), including a hand-back for a changed `## Checks` section but not a pre-flight hand-back, which spent no tokens and claimed nothing. The run fires `workflow_dispatch` on the stub that started it, with no inputs (`scripts/implementer/should-chain` decides). A failed dispatch doesn't fail the run; the backstop picks the queue up. The job summary records the day's run count and whether the run chained.
+10. **Chain** after `done` or `needs-human` only ([§10](#10-brakes)), including a hand-back for a changed `## Checks` section but not a pre-flight hand-back, which spent no tokens and claimed nothing. The run fires `workflow_dispatch` on the stub that started it, with no inputs (`scripts/implementer/should-chain` decides; `scripts/implementer/chain` asks the pick and dispatches, for this job and the `decompose` job). A failed dispatch doesn't fail the run; the backstop picks the queue up. The job summary records the day's run count and whether the run chained.
 
 **Stop** (outcome `needs-human`, no PR) when:
 
@@ -627,7 +627,7 @@ Decided in [#77](https://github.com/the-kwisatz-haderach/sw-factory/issues/77); 
 
 ### 3. What does it trigger next?
 
-- **Building, straight away.** After a filing, or a hand-back, the job's chain step asks the pick again and `scripts/implementer/should-chain` decides as for the implementer (route `done` for a filing, `needs-human` for a hand-back): it dispatches the stub while the cap leaves room and the pick has a job. The filed tickets are Ready and the spec is Building, so the next run builds the frontier. A failed, cancelled or usage-limited run never chains.
+- **Building, straight away.** After a filing, or a hand-back, the job's chain step runs the implement job's `scripts/implementer/chain`, which asks the pick again and lets `scripts/implementer/should-chain` decide, with the route `scripts/decompose/route` reads off the filing's summary line (`done` for a filing, `needs-human` for a hand-back): it dispatches the stub while the cap leaves room and the pick has a job. The filed tickets are Ready and the spec is Building, so the next run builds the frontier. A failed, cancelled or usage-limited run never chains.
 
 ### 4. Where does a human re-enter?
 
