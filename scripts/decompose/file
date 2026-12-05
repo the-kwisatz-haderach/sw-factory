@@ -15,6 +15,7 @@
 # before any write, and 1 at the first write GitHub refuses, leaving the
 # rest unwritten.
 set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
 plan="${1:-}"
 if [ -z "$plan" ] || ! jq -e '
     .ok == true and (.spec | type) == "number" and (.comment | type) == "string"
@@ -26,7 +27,7 @@ if [ -z "$plan" ] || ! jq -e '
   exit 2
 fi
 
-ready="$("$(dirname "$0")/../names" labels.ready)"
+ready="$("$here/../names" labels.ready)"
 
 # joined <issue numbers...>: "#1, #2".
 joined() { printf '#%s, ' "$@" | sed 's/, $//'; }

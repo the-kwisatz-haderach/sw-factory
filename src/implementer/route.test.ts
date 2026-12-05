@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { routeRun } from "./route.ts";
+import { routeRun, type Route } from "./route.ts";
 
 const factoryDir = resolve(import.meta.dirname, "../..");
 let tmp: string;
@@ -305,4 +305,11 @@ test("uncommitted changes are a warning, not a failure", async () => {
     problems: [],
     warnings: ["Uncommitted changes left by the agent are not pushed."],
   });
+});
+
+test("a route is a registered one or failed, so comparing with any other is a type error", () => {
+  const failed: Route = "failed";
+  // @ts-expect-error: `finished` is not a route.
+  const unregistered: Route = "finished";
+  assert.deepEqual([failed, unregistered], ["failed", "finished"]);
 });

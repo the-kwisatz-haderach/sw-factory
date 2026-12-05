@@ -81,7 +81,7 @@ program="$(cat <<'JQ'
 
   # Every label in the names registry, with the colour and description it
   # holds there: the factory's, the same in every repo.
-  def factory_labels: [entries("labels")[] | {name, color, description}];
+  def factory_labels: [records_of("labels")[] | {name, color, description}];
 
   def labels:
     (.labels | map({key: (.name | ascii_downcase), value: {color: (.color | ascii_downcase), description}})

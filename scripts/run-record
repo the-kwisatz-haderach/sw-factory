@@ -46,6 +46,8 @@ mode="${1:-}" task="${2:-}"
 here="$(cd "$(dirname "$0")" && pwd)"
 # label <key>: a ticket-state label, from the names registry.
 label() { "$here/names" "labels.$1"; }
+# route <key>: a route, from the names registry.
+route() { "$here/names" "routes.$1"; }
 case "$mode" in
   trace|summary) ;;
   *) echo "Unknown mode '$mode': trace or summary." >&2; exit 2 ;;
@@ -98,8 +100,8 @@ read_ending() {
   if [ "$task" = "decompose" ] && [ "${FILE_OUTCOME:-}" = "success" ]; then
     local filing
     filing="$("$here/decompose/route" "$decomposed" 2> /dev/null)" || true
-    if [ "$filing" = "$("$here/names" routes.done)" ]; then end=filed; return; fi
-    if [ "$filing" = "$("$here/names" routes.needsHuman)" ]; then end=needs-human; return; fi
+    if [ "$filing" = "$(route "done")" ]; then end=filed; return; fi
+    if [ "$filing" = "$(route needsHuman)" ]; then end=needs-human; return; fi
   fi
   if [ "${JOB_STATUS:-}" != "success" ]; then return; fi
   case "$task" in
@@ -118,12 +120,14 @@ read_ending() {
 # The ending as the trace scores it: the outcome, then review's verdict.
 score() {
   case "$end" in
-    usage-limited|failed|needs-human) echo "$end" ;;
-    done|filed|applied|handed-back) echo "done" ;;
+    usage-limited|failed) echo "$end" ;;
+    filed|applied|handed-back|"$(route "done")") echo "done" ;;
     pass|fail) echo "done $end" ;;
-    # Every other ending is a route that hands back to a human, as
-    # checks-changed and merge-conflict do.
-    *) echo "needs-human" ;;
+    # The routes that hand back to a human.
+    "$(route needsHuman)"|"$(route checksChanged)"|"$(route mergeConflict)") echo "needs-human" ;;
+    # An ending scored nowhere above, such as a route registered since, is
+    # not taken as a success or a hand-back it may not be.
+    *) echo "failed" ;;
   esac
 }
 
@@ -230,7 +234,7 @@ implementer_lines() {
     echo "- **Rework:** round $ROUND, after a failed automated review"
   fi
   echo "- **Runs today:** $runs of ${DAILY_CAP:-unknown}, this one included"
-  echo "- **Chained:** ${CHAINED:-no: the run did not end in \`done\` or \`needs-human\`, or broke after}"
+  echo "- **Chained:** ${CHAINED:-no: the agent did not end the run on purpose, in \`done\` or a hand-back to a human, or broke after}"
 }
 
 review_lines() {

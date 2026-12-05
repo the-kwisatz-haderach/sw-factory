@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { exec } from "../exec.ts";
-import { routes } from "../names.ts";
+import { routes, type RouteName } from "../names.ts";
 import { OUT_DIR, RUN_DIR } from "../run-dirs.ts";
 import { readOutcome, ticketClasses } from "./outcome.ts";
 
@@ -22,8 +22,8 @@ import { readOutcome, ticketClasses } from "./outcome.ts";
  * and `merge-conflict` (a finishing run that couldn't merge the default
  * branch in) are hand-backs to a human, as `needs-human` is.
  */
-export const ROUTES: readonly string[] = [...Object.values(routes), "failed"];
-export type Route = (typeof ROUTES)[number];
+export type Route = RouteName | "failed";
+export const ROUTES: readonly Route[] = [...(Object.values(routes) as RouteName[]), "failed"];
 
 export interface RunToRoute {
   readonly factoryDir: string;

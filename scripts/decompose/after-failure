@@ -17,8 +17,10 @@ set -euo pipefail
 usage="usage: after-failure <job-result> <usage-limited> <session-started> <run-url>"
 result="${1:?$usage}" limited="${2:-false}" started="${3:-}" run_url="${4:?$usage}"
 case "$limited" in true | false) ;; *) echo "usage-limited is '$limited', not true or false." >&2; exit 1 ;; esac
-names="$(dirname "$0")/../names"
-claimed="$("$names" labels.inProgress)" spec="$("$names" labels.spec)" failed="$("$names" labels.failed)"
+here="$(cd "$(dirname "$0")" && pwd)"
+claimed="$("$here/../names" labels.inProgress)"
+spec="$("$here/../names" labels.spec)"
+failed="$("$here/../names" labels.failed)"
 
 requeue() { jq -nc --arg comment "$1" --arg url "$run_url" --arg claimed "$claimed" --arg spec "$spec" \
   '{remove: $claimed, add: $spec, comment: "\($comment)\n\nRun: \($url)"}'; }

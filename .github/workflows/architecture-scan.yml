@@ -181,7 +181,7 @@ jobs:
             if ! gh label list --search architecture-candidate --limit 100 --json name \
               | jq -e 'any(.[]; .name == "architecture-candidate")' > /dev/null; then
               gh label create architecture-candidate --color 5319e7 \
-                --description "Filed by the architecture scan: grill it, then add agent:ready" > /dev/null
+                --description "Filed by the architecture scan: grill it, then add $("$FACTORY/scripts/names" labels.ready)" > /dev/null
             fi
             while IFS= read -r issue; do
               jq -r .body <<< "$issue" | gh issue create --title "$(jq -r .title <<< "$issue")" \

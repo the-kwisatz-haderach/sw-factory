@@ -177,27 +177,51 @@ routes	route-position	route'
 # (`#`, `//`, `/*`, ` *`) if asked. The shape `route-position` is
 # route_literals'.
 literals() {
-  [ "$2" != route-position ] || { route_literals "$1"; return; }
+  [ "$2" != route-position ] || { route_literals "$1" "$route_names"; return; }
   awk -v re="$2" -v skip="$3" '
     skip && /^[[:space:]]*(#|\/\/|\/\*|\*)/ { next }
     { split("", seen); s = $0; while (match(s, re)) { l = substr(s, RSTART, RLENGTH); if (!(l in seen)) print FNR "\t" l; seen[l]; s = substr(s, RSTART + RLENGTH) } }
   ' "$1"
 }
 
-# route_literals <file>: prints `<line>\t<word>` for each word in a route
-# position, once a line, skipping comment lines: an arm of a `case` on a
-# route (its subject names `route` or `ROUTE`), or the right side of a
+# route_literals <file> <routes>: prints `<line>\t<word>` for each word in a
+# route position, once a line, skipping comment lines: an arm of a `case` on
+# a route (its subject names `route` or `ROUTE`), the right side of a
 # comparison or assignment with one (`$ROUTE = x`, `.route == 'x'`,
-# `route: "x"`, `route=x`).
+# `route: "x"`, `route=x`), or a list of routes whatever its subject: two or
+# more of <routes> (space-separated), at least two of them different, side by
+# side as bare words, each alone or quoted alone, separated by spaces, commas
+# or semicolons (`for r in done needs-human`, `["done", "needs-human"]`).
+# Routes are common English words, so a route word is otherwise left alone:
+# one with no other route beside it (`echo done`), a case arm off a route
+# (`case "$outcome" in done|needs-human)`), and prose, which spells routes
+# inside one quoted string (`"done or needs-human"`) or in a comment.
 route_literals() {
-  awk '
+  awk -v routes="$2" '
     function emit(w) { if (!(w in seen)) print FNR "\t" w; seen[w] }
+    # list(line): emits each route in a list of two or more different ones.
+    function list(line,   s, n, t, i, w, run, word, d, distinct, j) {
+      s = line
+      gsub(/[],;(){}=[]/, " ", s)
+      n = split(s, t, /[[:space:]]+/)
+      run = 0
+      for (i = 1; i <= n + 1; i++) {
+        w = i <= n ? t[i] : ""
+        if (w ~ /^".+"$/ || w ~ /^\047.+\047$/ || w ~ /^`.+`$/) w = substr(w, 2, length(w) - 2)
+        if (i <= n && (w in route)) { word[++run] = w; continue }
+        split("", d); distinct = 0
+        for (j = 1; j <= run; j++) if (!(word[j] in d)) { d[word[j]]; distinct++ }
+        if (distinct >= 2) for (j = 1; j <= run; j++) emit(word[j])
+        run = 0
+      }
+    }
     function arm(s,   n, alts, i) {
       if (!match(s, /^[[:space:]]*\(?[^()[:space:]]+\)/)) return
       n = split(substr(s, 1, RLENGTH - 1), alts, "|")
       for (i = 1; i <= n; i++) { sub(/^[[:space:](]+/, "", alts[i]); if (alts[i] ~ /^[a-z][a-z-]*$/) emit(alts[i]) }
     }
     BEGIN {
+      n = split(routes, r, " "); for (i = 1; i <= n; i++) route[r[i]]
       q = "[\"\047`]"
       subject = "(^|[^[:alnum:]_])(route|ROUTE)([^[:alnum:]_]|$)"
       compared = "(^|[^[:alnum:]_-])(route|ROUTE)(:-[^}]*)?}?" q "?[[:space:]]*(!==?|===?|:|=)[[:space:]]*" q "?[a-z][a-z-]*"
@@ -213,6 +237,7 @@ route_literals() {
     {
       s = $0
       while (match(s, compared)) { m = substr(s, RSTART, RLENGTH); match(m, /[a-z][a-z-]*$/); emit(substr(m, RSTART)); s = substr(s, RSTART + RLENGTH) }
+      list($0)
     }
     depth && /(^|[^[:alnum:]_])esac([^[:alnum:]_]|$)/ { depth-- }
   ' "$1"
@@ -222,8 +247,10 @@ route_literals() {
 self="$(cd "$(dirname "$0")" && pwd)"
 registered() {
   [ -f names.json ] || return 0
-  jq -r -L "$self" --arg family "$1" 'include "names"; family_entries($family) | "\(.name)\t\(.key)"' names.json
+  jq -r -L "$self" --arg family "$1" 'include "names"; keyed_names($family) | "\(.name)\t\(.key)"' names.json
 }
+# The registered routes, space-separated, for route_literals' lists.
+route_names="$(registered routes | cut -f1 | tr '\n' ' ')"
 
 # Scripts and TypeScript sources, outside tests, spell no factory name: they
 # read it from the registry (scripts/names, scripts/names.jq, src/names.ts),

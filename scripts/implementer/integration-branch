@@ -7,8 +7,9 @@
 # write is reused. Prints "created <branch> at <sha>" or "reused <branch> at
 # <sha>". Exits 2 for a branch that isn't agent/spec-<n>, before any call.
 set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
 branch="$1" default_branch="$2"
-prefix="$("$(dirname "$0")/../names" branches.spec)"
+prefix="$("$here/../names" branches.spec)"
 [[ "$branch" =~ ^"$prefix"[1-9][0-9]*$ ]] || { echo "$branch is not an integration branch." >&2; exit 2; }
 
 tip() { gh api "repos/$GH_REPO/git/ref/heads/$1" --jq .object.sha; }

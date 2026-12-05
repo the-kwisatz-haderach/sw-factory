@@ -529,6 +529,9 @@ jobs:
         run: |
           set -o pipefail
           factory=.factory-plugin
+          in_review="$("$factory/scripts/names" labels.inReview)"
+          ready="$("$factory/scripts/names" labels.ready)"
+          needs_human="$("$factory/scripts/names" labels.needsHuman)"
           # Each early end, said in the log and the job summary.
           end_with() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
           gh api "repos/$GH_REPO/pulls/$PR_NUMBER" > "$RUNNER_TEMP/pr.json"
@@ -546,18 +549,18 @@ jobs:
 
           if [ "$decision" = "needs-human" ]; then
             gh issue comment "$TICKET" --body-file - <<EOF
-          The automated review failed PR #$PR_NUMBER $count times since \`agent:ready\` was last added, past the $REWORK_CAP automatic rework rounds, so the ticket comes back to you. Latest review: $REVIEW_URL
+          The automated review failed PR #$PR_NUMBER $count times since \`$ready\` was last added, past the $REWORK_CAP automatic rework rounds, so the ticket comes back to you. Latest review: $REVIEW_URL
 
-          Fix the PR or the ticket, then re-add \`agent:ready\`, which resets the count.
+          Fix the PR or the ticket, then re-add \`$ready\`, which resets the count.
 
           Run: $RUN_URL
           EOF
-            gh issue edit "$TICKET" --remove-label agent:in-review --add-label agent:needs-human
+            gh issue edit "$TICKET" --remove-label "$in_review" --add-label "$needs_human"
             end_with "Rework cap: review failed $count times; ticket #$TICKET handed to a human."
           fi
 
           # Ready first: the dispatched run takes the oldest ready ticket.
-          gh issue edit "$TICKET" --remove-label agent:in-review --add-label agent:ready
+          gh issue edit "$TICKET" --remove-label "$in_review" --add-label "$ready"
           # STUB_REF is "<owner>/<repo>/.github/workflows/<file>@<ref>".
           stub="${STUB_REF%%@*}"
           stub="${stub##*/}"
@@ -566,14 +569,14 @@ jobs:
           if ! gh api -X POST "repos/$GH_REPO/actions/workflows/$stub/dispatches" -f ref="$DEFAULT_BRANCH" \
               -f "inputs[ticket]=$TICKET" -f "inputs[pr]=$PR_NUMBER" -f "inputs[round]=$count" > /dev/null; then
             gh issue comment "$TICKET" --body-file - <<EOF
-          The automated review failed PR #$PR_NUMBER (rework round $count of $REWORK_CAP), but dispatching the rework run failed. The ticket stays \`agent:ready\`, so the next daily backstop picks it up. Latest review: $REVIEW_URL
+          The automated review failed PR #$PR_NUMBER (rework round $count of $REWORK_CAP), but dispatching the rework run failed. The ticket stays \`$ready\`, so the next daily backstop picks it up. Latest review: $REVIEW_URL
 
           Run: $RUN_URL
           EOF
             echo "::error::Could not dispatch the rework run; ticket #$TICKET waits for the daily backstop."
             exit 1
           fi
-          echo "Rework round $count of $REWORK_CAP: ticket #$TICKET is \`agent:ready\` again and \`$stub\` dispatched." \
+          echo "Rework round $count of $REWORK_CAP: ticket #$TICKET is \`$ready\` again and \`$stub\` dispatched." \
             | tee -a "$GITHUB_STEP_SUMMARY"
 
   # A `pass` on a sub-PR merges it into its spec's integration branch, closes
@@ -631,6 +634,7 @@ jobs:
         run: |
           set -o pipefail
           factory=.factory-plugin
+          in_review="$("$factory/scripts/names" labels.inReview)"
           # Each early end, said in the log and the job summary.
           end_with() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; }
           gh api "repos/$GH_REPO/pulls/$PR_NUMBER" > "$RUNNER_TEMP/pr.json"
@@ -647,11 +651,11 @@ jobs:
             gh issue comment "$TICKET" --body-file - <<EOF
           The automated review passed PR #$PR_NUMBER, but merging it into \`$base\` was refused (a conflict, or the PR changed), so the ticket comes back to you. The tickets it blocks wait until it is closed.
 
-          Merge the PR into \`$base\` and close the ticket, or re-add \`agent:ready\` for a fresh attempt.
+          Merge the PR into \`$base\` and close the ticket, or re-add \`$("$factory/scripts/names" labels.ready)\` for a fresh attempt.
 
           Run: $RUN_URL
           EOF
-            gh issue edit "$TICKET" --remove-label agent:in-review --add-label agent:needs-human
+            gh issue edit "$TICKET" --remove-label "$in_review" --add-label "$("$factory/scripts/names" labels.needsHuman)"
             echo "::error::Merging PR #$PR_NUMBER into $base was refused; ticket #$TICKET handed to a human."
             exit 1
           fi
@@ -663,7 +667,7 @@ jobs:
           EOF
           )"
           gh issue close "$TICKET" --reason completed --comment "$body"
-          gh issue edit "$TICKET" --remove-label agent:in-review
+          gh issue edit "$TICKET" --remove-label "$in_review"
 
           # STUB_REF is "<owner>/<repo>/.github/workflows/<file>@<ref>".
           stub="${STUB_REF%%@*}"
@@ -734,9 +738,9 @@ jobs:
           [ -z "$reason" ] || end_with "$reason"
           # A spec's PR comes from its integration branch, which keeps the
           # spec's work: re-adding `agent:spec` finishes it again from there.
-          retry="Re-add \`agent:ready\` for a fresh attempt from the default branch, or close the ticket."
+          retry="Re-add \`$("$factory/scripts/names" labels.ready)\` for a fresh attempt from the default branch, or close the ticket."
           if [[ "$HEAD_REF" == "$("$factory/scripts/names" branches.spec)"* ]]; then
-            retry="Re-add \`agent:spec\` to finish the spec again from \`$HEAD_REF\`, which keeps its sub-tickets' work, or close the spec."
+            retry="Re-add \`$("$factory/scripts/names" labels.spec)\` to finish the spec again from \`$HEAD_REF\`, which keeps its sub-tickets' work, or close the spec."
           fi
           gh issue comment "$ticket" --body-file - <<EOF
           PR #$PR_NUMBER was closed without merging, so the ticket comes back to you.
@@ -745,7 +749,8 @@ jobs:
 
           Run: $RUN_URL
           EOF
-          gh issue edit "$ticket" --remove-label agent:in-review --add-label agent:needs-human
+          gh issue edit "$ticket" --remove-label "$("$factory/scripts/names" labels.inReview)" \
+            --add-label "$("$factory/scripts/names" labels.needsHuman)"
           echo "PR #$PR_NUMBER closed unmerged; ticket #$ticket handed to a human." | tee -a "$GITHUB_STEP_SUMMARY"
 
   # Anything that breaks the run (a failed step or job, a malformed outcome

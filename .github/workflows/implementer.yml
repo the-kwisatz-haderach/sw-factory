@@ -246,7 +246,7 @@ jobs:
             build)
               ticket="$(jq -r '.ticket' <<< "$decision")"
               branch="$("$FACTORY/scripts/names" branches.issue)$ticket"
-              queue=agent:ready
+              queue="$("$FACTORY/scripts/names" labels.ready)"
               echo "SPEC=$(jq -r '.spec // empty' <<< "$decision")" >> "$GITHUB_ENV" ;;
             # The spec is the run's ticket, on its integration branch.
             finish)
@@ -254,7 +254,7 @@ jobs:
               branch="$(jq -r '.base' <<< "$decision")"
               queue="$(jq -r '.queue' <<< "$decision")" ;;
             *)
-              echo "No buildable \`agent:ready\` ticket (a sub-ticket counts only on a Building spec's frontier) and no spec to finish; nothing to do." \
+              echo "No buildable \`$("$FACTORY/scripts/names" labels.ready)\` ticket (a sub-ticket counts only on a Building spec's frontier) and no spec to finish; nothing to do." \
                 | tee -a "$GITHUB_STEP_SUMMARY"
               exit 0 ;;
           esac
@@ -474,7 +474,8 @@ jobs:
               echo "Run: $RUN_URL"
             } | gh issue comment "$TICKET" --body-file -
           fi
-          gh issue edit "$TICKET" --remove-label agent:in-progress --add-label agent:needs-human
+          gh issue edit "$TICKET" --remove-label "$("$FACTORY/scripts/names" labels.inProgress)" \
+            --add-label "$("$FACTORY/scripts/names" labels.needsHuman)"
 
       - name: Push and open the PR as claude[bot]
         if: steps.outcome.outputs.route == 'done'
@@ -523,7 +524,9 @@ jobs:
         if: steps.outcome.outputs.route == 'done'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh issue edit "$TICKET" --remove-label agent:in-progress --add-label agent:in-review
+        run: |
+          gh issue edit "$TICKET" --remove-label "$("$FACTORY/scripts/names" labels.inProgress)" \
+            --add-label "$("$FACTORY/scripts/names" labels.inReview)"
 
       # Chaining (§10): the queue drains without a human re-triggering it, but
       # only after a run that ended as the agent meant it to, and only while

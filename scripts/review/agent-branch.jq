@@ -8,7 +8,7 @@
 include "names" {search: ".."};
 
 # Whether a branch name is an agent branch.
-def agent_branch: . as $ref | any(family("branches")[]; . as $prefix | $ref | startswith($prefix));
+def agent_branch: . as $ref | any(names_of("branches")[]; . as $prefix | $ref | startswith($prefix));
 
 # Whether a PR (the pulls API's shape) is from an agent branch of <repo>
 # itself, not a fork's branch of the same name.

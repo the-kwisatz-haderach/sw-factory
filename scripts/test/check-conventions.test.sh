@@ -248,6 +248,17 @@ esac
 for f in *; do echo "$f"; done
 [ "$decision" = "needs-human" ] && echo done'
 expect_status "prose, and the same words off a route, pass" 0 "$check" "$tmp"
+writer scripts/task/chain 'for r in done needs-human; do echo "$r"; done'
+expect_output "a list of two routes as bare words is named, whatever its subject" \
+  "$(printf '%s\n' \
+    "scripts/task/chain:4: spells the route 'done'; read it from the registry as routes.done (scripts/names)" \
+    "scripts/task/chain:4: spells the route 'needs-human'; read it from the registry as routes.needsHuman (scripts/names)")" \
+  "$check" "$tmp"
+writer scripts/task/chain 'echo "the run is done, or needs-human"
+echo "done needs-human"
+while read -r r; do echo done; done
+[ "$decision" = "needs-human" ] && echo done'
+expect_status "prose in a string, and a route word with no other beside it, pass" 0 "$check" "$tmp"
 writer scripts/task/chain 'if [ "${ROUTE:-}" = "needs-human" ]; then echo yes; fi
 case "$route" in failed) exit 1 ;; esac'
 expect_output "a comparison with a route is named; a word the registry has no route for isn't" \
@@ -259,6 +270,12 @@ put src/task/route.ts 'if (broken) return { route: "failed" };
 return { route: "done", problems: [] };'
 expect_output "a route literal in a TypeScript source is named" \
   "src/task/route.ts:2: spells the route 'done'; read it from the registry as routes.done (src/names.ts)" \
+  "$check" "$tmp"
+put src/task/route.ts 'export const ENDED = ["done", "needs-human"];'
+expect_output "a list of two quoted routes in a TypeScript source is named" \
+  "$(printf '%s\n' \
+    "src/task/route.ts:1: spells the route 'done'; read it from the registry as routes.done (src/names.ts)" \
+    "src/task/route.ts:1: spells the route 'needs-human'; read it from the registry as routes.needsHuman (src/names.ts)")" \
   "$check" "$tmp"
 rm "$tmp/src/task/route.ts"
 

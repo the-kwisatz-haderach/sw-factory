@@ -4,20 +4,25 @@ here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/lib.sh"
 root="$here/../.."
 
-# The labels opt-in creates are the registry's, agent:explore and agent:spec
-# among them, and the board sweep shows each as a Status of its own.
+# The labels opt-in creates: the ticket states of §5, agent:explore and
+# agent:spec among them.
 created="$(jq -n '{mode: "apply", allow_public: false,
   repo: {private: true, actions_enabled: true, actions_allowed: "all", has_checks: true, topic: true},
   files: {stub: "current", triage: "absent"}, pr: null, labels: [],
   secrets: ["CLAUDE_CODE_OAUTH_TOKEN"], variables: [], env: [], app: "installed"}' \
   | "$root/scripts/opt-in-plan" | jq -r 'select(.action == "label") | .name' | sort)"
+expect_output "opt-in creates the seven ticket-state labels" "agent:explore
+agent:failed
+agent:in-progress
+agent:in-review
+agent:needs-human
+agent:ready
+agent:spec" echo "$created"
+# Every registered label, whichever they are, is a Status of its own on the board.
 registered="$("$root/scripts/names" labels | sort)"
-expect_output "opt-in creates every registered label" "$registered" echo "$created"
 untracked="$(jq -Rn '{issues: [inputs | {id: ., labels: [.]}], items: []}' <<< "$registered" \
   | "$root/scripts/board/plan" | jq -r '.[] | select(.status == "Triage") | .content')"
 expect_output "the board shows every registered label as a Status, not Triage" "" echo "$untracked"
-expect_status "opt-in creates agent:explore" 0 grep -qx 'agent:explore' <<< "$created"
-expect_status "opt-in creates agent:spec" 0 grep -qx 'agent:spec' <<< "$created"
 
 # The triage mapping is §5's: role → label.
 row() { grep -E "^\| \`$1\`" "$root/templates/triage-labels.md" | cut -d'|' -f3 | sed 's/^ *//; s/ *$//'; }

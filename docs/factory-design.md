@@ -771,7 +771,7 @@ The topic is the registry. The sweep and rotation script find target repos with 
 1. **Refuses** unless `CLAUDE.md` with `## Checks` is on the default branch.
 2. **Refuses** a public repo unless `--allow-public` is passed. Checks that Actions is enabled.
 3. Opens a PR, "Opt in to the factory", adding the stub, plus the triage mapping if `docs/agents/triage-labels.md` exists.
-4. Creates the seven `agent:` labels (`agent:explore` and `agent:spec` among them) with `gh label create --force`, using the colours and descriptions in the names registry ([§5](#5-ticket-states)).
+4. Creates every `agent:` label in the names registry (`agent:explore` and `agent:spec` among them) with `gh label create --force`, with the colours and descriptions it holds ([§5](#5-ticket-states)).
 5. Sets `CLAUDE_CODE_OAUTH_TOKEN` and the optional Langfuse keys from the owner's shell environment. They're never written to disk. **Fails** if `ANTHROPIC_API_KEY` exists as a secret or variable, and tells the owner to delete it; the script never deletes it itself.
 6. Checks that the official Claude GitHub App is installed on the repo. If it isn't, prints the install URL and stops. This is the **only manual step**. The installations API refuses a `gh` login ([§13](#13-verify-while-building) item 11), so the script tries it and, when it refuses, asks the owner. `--check` can't ask, so it reports the App as unconfirmed without failing.
 7. Adds the topic once the stub is on the default branch.
