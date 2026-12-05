@@ -47,6 +47,7 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { runAgentSession, type SandboxKind } from "../agent-session.ts";
 import { exec } from "../exec.ts";
+import { branches } from "../names.ts";
 import { OUT_DIR } from "../run-dirs.ts";
 import { integrationBranch, pick, type Pick } from "./pick.ts";
 import { prepareImplementerContext } from "./prepare.ts";
@@ -113,7 +114,7 @@ async function runImplementer(r: ImplementerRun): Promise<readonly string[]> {
   return [];
 }
 
-const branchOf = (ticket: number) => `agent/issue-${ticket}`;
+const branchOf = (ticket: number) => `${branches.issue}${ticket}`;
 
 /** Written by a finishing run whose merge conflicted, one file a line; read by the route mode and the hand-back step. */
 const CONFLICTS_FILE = "merge-conflicts.txt";

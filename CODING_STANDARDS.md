@@ -1,6 +1,6 @@
 # Coding standards
 
-Read during review. The mechanical rules (shebangs, usage headers, strict mode, test-file shape, skill names and invocation, markdown tables split by a blank line) are enforced by `scripts/check-conventions`; shellcheck and actionlint cover the rest of what a tool can see. This file holds the judgement calls.
+Read during review. The mechanical rules (shebangs, usage headers, strict mode, test-file shape, skill names and invocation, markdown tables split by a blank line, factory names spelled outside the names registry `names.json`) are enforced by `scripts/check-conventions`; shellcheck and actionlint cover the rest of what a tool can see. This file holds the judgement calls.
 
 ## Scripts
 
@@ -11,7 +11,7 @@ Read during review. The mechanical rules (shebangs, usage headers, strict mode, 
 
 ## TypeScript entrypoints
 
-- **Act in the entrypoint; keep what the orchestrator alone sees in YAML.** A task with an entrypoint (`src/<task>/main.ts`: the implementer, review, the architecture scan, explore and decompose) runs its in-run logic there: preparing the agent's inputs and running the session. Triggers, the gate, concurrency, the daily cap, job timeouts, `report-failure` and the writes with elevated permissions stay in the workflow (ADR 0001).
+- **Act in the entrypoint; keep what the orchestrator alone sees in YAML.** A task with a `main.ts` under its source directory (ADR 0001) runs its in-run logic there: preparing the agent's inputs and running the session. Triggers, the gate, concurrency, the daily cap, job timeouts, `report-failure` and the writes with elevated permissions stay in the workflow (ADR 0001).
 - **Sandcastle lives in `src/agent-session.ts` and nowhere else**, pinned to an exact version. Any other module that needs the agent session calls that module.
 - **The sandbox gets the model token and nothing else.** No GitHub token, no OIDC variable and no Langfuse key is passed into the sandbox's environment. A path the agent must not write is mounted read-only rather than ruled out by a prompt or a tool list.
 - **Tests:** `node:test`, next to the module (`<name>.test.ts`), at the module's interface, with literal expected values, as for scripts. A module that only adapts a library (`agent-session.ts`) is proved by a live run and recorded in `docs/factory-design.md` §13, not mocked.

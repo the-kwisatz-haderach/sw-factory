@@ -8,6 +8,7 @@ import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { exec } from "../exec.ts";
+import { branches } from "../names.ts";
 import { OUT_DIR, RUN_DIR } from "../run-dirs.ts";
 import { integrationBranch } from "./pick.ts";
 
@@ -109,7 +110,7 @@ export async function prepareImplementerContext(o: PrepareOptions): Promise<Impl
       issues.map(async (b) =>
         (JSON.parse(
           await run("gh", [
-            "pr", "list", "--repo", o.repo, "--head", `agent/issue-${b.number}`, "--base", target,
+            "pr", "list", "--repo", o.repo, "--head", `${branches.issue}${b.number}`, "--base", target,
             "--state", "merged", "--json", "number,title,body,url",
           ]),
         ) as MergedPr[])[0],
