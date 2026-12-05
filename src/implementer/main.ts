@@ -51,6 +51,7 @@ import { OUT_DIR } from "../run-dirs.ts";
 import { integrationBranch, pick, type Pick } from "./pick.ts";
 import { prepareImplementerContext } from "./prepare.ts";
 import { routeRun } from "./route.ts";
+import { readSnapshot } from "./snapshot.ts";
 import { implementerSession } from "./session.ts";
 import { TRANSCRIPT_FILE } from "../transcript.ts";
 
@@ -197,16 +198,9 @@ async function dryRun(clone: string, chosen: number | undefined): Promise<void> 
   // The same reads and decisions as implementer.yml's "Pick the next job",
   // "Find an open PR to continue" and "Pre-flight".
   const repo = await inClone("gh", ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]);
-  const pages: unknown = JSON.parse(
-    await inClone("gh", ["api", "--paginate", "--slurp", `repos/${repo}/issues?state=open&per_page=100`]),
-  );
-  if (!Array.isArray(pages)) throw new Error("gh api returned no pages of issues.");
-  const prPages: unknown = JSON.parse(
-    await inClone("gh", ["api", "--paginate", "--slurp", `repos/${repo}/pulls?state=open&per_page=100`]),
-  );
-  if (!Array.isArray(prPages)) throw new Error("gh api returned no pages of PRs.");
-  const defaultBranch = await inClone("gh", ["repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"]);
-  const picked = pick({ issues: pages.flat(), defaultBranch, openPrs: prPages.flat() });
+  const snapshot = await readSnapshot(clone, repo);
+  const { defaultBranch } = snapshot;
+  const picked = pick(snapshot);
   if (picked.ready.length > 0) {
     console.log(`Would ready: ${picked.ready.map((t) => `#${t}`).join(", ")} (not labelled: a dry run only reads).`);
   }
