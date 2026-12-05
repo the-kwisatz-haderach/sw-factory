@@ -9,6 +9,7 @@ should_chain="$here/../implementer/should-chain"
 expect_status "done, room under the cap and a ticket left chains" 0 "$should_chain" "done" 0 4 12
 expect_status "needs-human chains" 0 "$should_chain" needs-human 2 4 12
 expect_status "a changed ## Checks hand-back chains" 0 "$should_chain" checks-changed 2 4 12
+expect_status "a finishing run's merge-conflict hand-back chains" 0 "$should_chain" merge-conflict 2 4 12
 expect_status "the 4th run of the day doesn't chain" 1 "$should_chain" "done" 3 4 12
 expect_status "no ready ticket left doesn't chain" 1 "$should_chain" "done" 0 4 ""
 expect_status "an unknown route doesn't chain" 1 "$should_chain" failed 0 4 12

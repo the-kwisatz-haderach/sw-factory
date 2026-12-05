@@ -4,8 +4,9 @@ import { pick as pickFrom } from "./pick.ts";
 
 const REPO = "https://api.github.com/repos/o/r";
 
-/** The pick, on a repo whose default branch is `main`. */
-const pick = ({ issues }: { issues: readonly unknown[] }) => pickFrom({ issues, defaultBranch: "main" });
+/** The pick, on a repo whose default branch is `main`, with no open PR unless the test says. */
+const pick = ({ issues, openPrs = [] }: { issues: readonly unknown[]; openPrs?: readonly unknown[] }) =>
+  pickFrom({ issues, openPrs, defaultBranch: "main" });
 /** A plain ticket's build: from and into the default branch. */
 const plain = (ticket: number, ready: number[] = []) => ({
   action: "build", ticket, spec: null, base: "main", prTarget: "main", ready,
@@ -15,6 +16,20 @@ const sub = (ticket: number, spec: number, ready: number[] = []) => ({
   action: "build", ticket, spec, base: `agent/spec-${spec}`, prTarget: `agent/spec-${spec}`, ready,
 });
 const nothing = (ready: number[] = []) => ({ action: "nothing", ready });
+/** A spec's finish: its integration branch into the default branch, claimed from `queue`. */
+const finishing = (spec: number, queue = "agent:spec", ready: number[] = []) => ({
+  action: "finish", spec, base: `agent/spec-${spec}`, prTarget: "main", queue, ready,
+});
+
+/** An open PR as GET /repos/{owner}/{repo}/pulls lists it, from a branch of this repo unless `fork`. */
+function openPr(number: number, head: string, { fork = false } = {}): Record<string, unknown> {
+  return {
+    number,
+    state: "open",
+    head: { ref: head, repo: { full_name: fork ? "x/fork" : "o/r" } },
+    base: { ref: "main", repo: { full_name: "o/r" } },
+  };
+}
 
 /**
  * An open issue as GET /repos/{owner}/{repo}/issues lists it: a plain Ready
@@ -23,7 +38,14 @@ const nothing = (ready: number[] = []) => ({ action: "nothing", ready });
 function issue(
   number: number,
   createdAt: string,
-  { labels = ["agent:ready"], parent = null as number | null, blockedBy = 0, subIssues = 0, pullRequest = false } = {},
+  {
+    labels = ["agent:ready"],
+    parent = null as number | null,
+    blockedBy = 0,
+    subIssues = 0,
+    closedSubIssues = 0,
+    pullRequest = false,
+  } = {},
 ): Record<string, unknown> {
   return {
     number,
@@ -33,14 +55,18 @@ function issue(
     labels: labels.map((name) => ({ name })),
     parent_issue_url: parent === null ? null : `${REPO}/issues/${parent}`,
     issue_dependencies_summary: { blocked_by: blockedBy, total_blocked_by: blockedBy, blocking: 0, total_blocking: 0 },
-    sub_issues_summary: { total: subIssues, completed: 0, percent_completed: 0 },
+    sub_issues_summary: {
+      total: subIssues,
+      completed: closedSubIssues,
+      percent_completed: subIssues === 0 ? 0 : Math.floor((100 * closedSubIssues) / subIssues),
+    },
     ...(pullRequest ? { pull_request: { url: `${REPO}/pulls/${number}` } } : {}),
   };
 }
 
 test("a plain Ready ticket is built from and into the default branch", () => {
   assert.deepEqual(pick({ issues: [issue(4, "2026-11-02T10:00:00Z")] }), plain(4));
-  const trunk = pickFrom({ issues: [issue(4, "2026-11-02T10:00:00Z")], defaultBranch: "trunk" });
+  const trunk = pickFrom({ issues: [issue(4, "2026-11-02T10:00:00Z")], defaultBranch: "trunk", openPrs: [] });
   assert.deepEqual(trunk, { ...plain(4), base: "trunk", prTarget: "trunk" });
 });
 
@@ -154,6 +180,71 @@ test("a Ready sub-ticket whose spec is in another repo is skipped", () => {
   const elsewhere = { ...issue(2, "2026-10-02T00:00:00Z"), parent_issue_url: "https://api.github.com/repos/o/other/issues/1" };
   const issues = [issue(1, "2026-10-01T00:00:00Z", { labels: ["agent:spec"], subIssues: 2 }), elsewhere];
   assert.deepEqual(pick({ issues }), nothing());
+});
+
+test("a Building spec whose sub-tickets are all closed is finished, ahead of an older Ready ticket", () => {
+  const issues = [
+    issue(4, "2026-09-01T00:00:00Z"),
+    issue(1, "2026-10-01T00:00:00Z", { labels: ["agent:spec"], subIssues: 3, closedSubIssues: 3 }),
+  ];
+  assert.deepEqual(pick({ issues }), finishing(1));
+});
+
+test("a Building spec with an open sub-ticket isn't finished", () => {
+  const issues = [
+    issue(4, "2026-09-01T00:00:00Z"),
+    issue(1, "2026-10-01T00:00:00Z", { labels: ["agent:spec"], subIssues: 3, closedSubIssues: 2 }),
+    issue(2, "2026-10-02T00:00:00Z", { parent: 1, labels: ["agent:needs-human"] }),
+  ];
+  assert.deepEqual(pick({ issues }), plain(4));
+});
+
+test("a Building spec whose PR is already open isn't finished again", () => {
+  const issues = [
+    issue(4, "2026-09-01T00:00:00Z"),
+    issue(1, "2026-10-01T00:00:00Z", { labels: ["agent:spec"], subIssues: 3, closedSubIssues: 3 }),
+  ];
+  assert.deepEqual(pick({ issues, openPrs: [openPr(30, "agent/spec-1")] }), plain(4));
+  // Only the spec's own branch in this repo counts: not another spec's, not a fork's.
+  const others = [openPr(31, "agent/spec-11"), openPr(32, "agent/spec-1", { fork: true })];
+  assert.deepEqual(pick({ issues, openPrs: others }), finishing(1));
+});
+
+test("the oldest of two finishable specs is finished first", () => {
+  const issues = [
+    issue(2, "2026-10-02T00:00:00Z", { labels: ["agent:spec"], subIssues: 1, closedSubIssues: 1 }),
+    issue(1, "2026-10-01T00:00:00Z", { labels: ["agent:spec"], subIssues: 2, closedSubIssues: 2 }),
+  ];
+  assert.deepEqual(pick({ issues }), finishing(1));
+});
+
+test("a Ready spec whose sub-tickets are all closed, sent back by review, continues on its integration branch", () => {
+  // Review's rework moves the spec from In review to Ready; its PR is still open.
+  const issues = [issue(1, "2026-10-01T00:00:00Z", { subIssues: 3, closedSubIssues: 3 }), issue(4, "2026-11-01T00:00:00Z")];
+  assert.deepEqual(pick({ issues, openPrs: [openPr(30, "agent/spec-1")] }), finishing(1, "agent:ready"));
+  // In the Ready queue by age, not ahead of it.
+  const older = [...issues, issue(3, "2026-09-01T00:00:00Z")];
+  assert.deepEqual(pick({ issues: older }), plain(3));
+});
+
+test("a spec in review, waiting on the owner, is left alone", () => {
+  const issues = [issue(1, "2026-10-01T00:00:00Z", { labels: ["agent:in-review"], subIssues: 3, closedSubIssues: 3 })];
+  assert.deepEqual(pick({ issues, openPrs: [openPr(30, "agent/spec-1")] }), nothing());
+});
+
+test("an open-PR list the API never gives stops the pick", () => {
+  assert.throws(() => pick({ issues: [], openPrs: [{ number: 3 }] }), /PR 3 in the snapshot has no head or base repo/);
+  const closedUnknown = issue(1, "2026-10-01T00:00:00Z", { labels: ["agent:spec"], subIssues: 2 });
+  closedUnknown["sub_issues_summary"] = { total: 2 };
+  assert.throws(() => pick({ issues: [closedUnknown] }), /Spec 1 in the snapshot has no sub-issue count/);
+});
+
+test("a spec to finish comes ahead of a spec to decompose", () => {
+  const issues = [
+    issue(7, "2026-11-07T00:00:00Z", { labels: ["agent:spec"] }),
+    issue(9, "2026-11-09T00:00:00Z", { labels: ["agent:spec"], subIssues: 2, closedSubIssues: 2 }),
+  ];
+  assert.deepEqual(pick({ issues }), finishing(9));
 });
 
 test("a Building spec with no sub-issues is decomposed, ahead of an older Ready ticket", () => {

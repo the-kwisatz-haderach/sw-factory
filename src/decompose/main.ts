@@ -110,7 +110,10 @@ async function dryRun(clone: string, chosen: string | undefined): Promise<void> 
     if (!Array.isArray(pages)) throw new Error("gh api returned no pages of issues.");
     // A decompose doesn't depend on the default branch; the pick needs one.
     const defaultBranch = (await exec(clone, "gh", ["repo", "view", "--json", "defaultBranchRef", "--jq", ".defaultBranchRef.name"])).trim();
-    const picked = pick({ issues: pages.flat(), defaultBranch });
+    // The open PRs too: a spec to finish comes ahead of one to decompose.
+    const prPages: unknown = JSON.parse(await exec(clone, "gh", ["api", "--paginate", "--slurp", `repos/${repo}/pulls?state=open&per_page=100`]));
+    if (!Array.isArray(prPages)) throw new Error("gh api returned no pages of PRs.");
+    const picked = pick({ issues: pages.flat(), defaultBranch, openPrs: prPages.flat() });
     if (picked.action !== "decompose") {
       console.log("No Building spec without sub-issues: the pick wouldn't decompose. Name one with --spec <n>.");
       return;

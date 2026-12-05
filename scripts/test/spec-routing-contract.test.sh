@@ -26,7 +26,15 @@ expect_status "the implementer's concurrency group takes agent:spec as it takes 
   grep -qF "((github.event_name == 'issues' && $labels && !github.event.issue.pull_request)" <<< "$implement"
 expect_output "agent:spec appears only in the gate and the group" 2 count "label.name == 'agent:spec'" <<< "$implement"
 for wf in explore.yml review.yml architecture-scan.yml board-sweep.yml; do
-  expect_output "$wf never takes agent:spec" 0 count "agent:spec" < "$workflows/$wf"
+  expect_output "$wf never takes agent:spec" 0 count "label.name == 'agent:spec'" < "$workflows/$wf"
+done
+# A finished spec's PR comes from its integration branch: review reviews it,
+# and hands the spec back if it closes unmerged, as for a ticket's PR.
+heads="(startsWith(github.event.pull_request.head.ref, 'agent/issue-') || startsWith(github.event.pull_request.head.ref, 'agent/spec-'))"
+for j in review handback; do
+  expect_status "review.yml's $j job takes a spec's PR as it takes a ticket's" 0 \
+    grep -qF "&& $heads && github.event.pull_request.head.repo.full_name == github.repository" \
+    <<< "$(job "$workflows/review.yml" "$j" | flat)"
 done
 expect_status "the stub forwards issue labels" 0 \
   grep -qx '    types: \[labeled\]' <<< "$(awk '/^  issues:$/ { getline; print }' "$stub")"

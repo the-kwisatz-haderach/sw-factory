@@ -14,6 +14,10 @@ run() { pr "$@" | "$handback" o/target; }
 
 expect_output "an unmerged agent PR hands back the ticket it closes" "12" \
   run false agent/issue-12 o/target $'Closes #12\n\n## Summary'
+expect_output "a spec's unmerged PR hands back the spec" "9" \
+  run false agent/spec-9 o/target $'Closes #9\n\n## Summary'
+expect_output "a fork's integration branch hands back nothing" "" \
+  run false agent/spec-9 x/fork 'Closes #9'
 expect_output "a merged agent PR hands back nothing" "" \
   run true agent/issue-12 o/target 'Closes #12'
 expect_output "a PR from another branch hands back nothing" "" \

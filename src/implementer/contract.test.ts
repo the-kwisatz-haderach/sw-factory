@@ -25,9 +25,11 @@ test("the skill reads its inputs from the run directory", () => {
   assert.equal(RUN_DIR, ".factory-run");
   assert.ok(
     skill.includes(
-      "**Read** `.factory-run/ticket.md` (and `.factory-run/pr.md` when continuing a PR, `.factory-run/spec.md` and `.factory-run/blockers.md` for a spec's sub-ticket)",
+      "**Read** `.factory-run/ticket.md` (and `.factory-run/pr.md` when continuing a PR, `.factory-run/spec.md` and `.factory-run/blockers.md` for a spec's sub-ticket, `.factory-run/sub-tickets.md` when finishing a spec)",
     ),
   );
+  // The finishing prompt's Spec line, as session.ts writes it.
+  assert.ok(skill.includes("``#<n>, finishing on `agent/spec-<n>` into the default branch``"));
 });
 
 test("implementer.yml names the directories and opens the PR with the agent's body", () => {
@@ -58,7 +60,7 @@ test("implementer.yml decides the route with the entrypoint's route mode, after 
 });
 
 test("the route mode leaves the hand-back step the files it reads", () => {
-  for (const file of ["agent-comment.md", "checks-diff.txt"]) {
+  for (const file of ["agent-comment.md", "checks-diff.txt", "merge-conflicts.txt"]) {
     assert.ok(entrypoint.includes(`"${file}"`), file);
     assert.ok(workflow.includes(`"$RUNNER_TEMP/${file}"`), file);
   }
@@ -80,9 +82,14 @@ test("the pick step and the chain step pick with the same module, from every ope
   );
   for (const step of steps) {
     assert.ok(step.includes('"repos/$GH_REPO/issues?state=open&per_page=100"'), step);
-    assert.ok(step.includes('| "$FACTORY_NODE" "$FACTORY/src/implementer/pick-main.ts")"'), step);
+    assert.ok(step.includes('gh api --paginate --slurp "repos/$GH_REPO/pulls?state=open&per_page=100" | jq \'add // []\' > "$RUNNER_TEMP/open-prs.json"'), step);
+    assert.ok(step.includes('| "$FACTORY_NODE" "$FACTORY/src/implementer/pick-main.ts" "$RUNNER_TEMP/open-prs.json")"'), step);
   }
   assert.ok(!workflow.includes("pick-ticket"));
+  // Every call of the pick, the decompose job's chain step's included, reads the open PRs.
+  const calls = [...workflow.matchAll(/src\/implementer\/pick-main\.ts"([^\n]*)/g)].map((m) => m[1]);
+  assert.ok(calls.length >= 3, String(calls.length));
+  for (const rest of calls) assert.equal(rest, ' "$RUNNER_TEMP/open-prs.json")"');
 });
 
 test("the pick step readies what the pick says, then builds from its base into its PR target", () => {
@@ -101,6 +108,36 @@ test("the pick step readies what the pick says, then builds from its base into i
   const at = (name: string) => workflow.indexOf(`- name: ${name}\n`);
   assert.ok(at("Claim the ticket") < at("Make the integration branch"));
   assert.ok(at("Make the integration branch") < at("Check out the target repo"));
+});
+
+test("a finish runs on the spec's integration branch, with the history to merge, and never deletes it", () => {
+  const step = (name: string) => new RegExp(`- name: ${name}\\n([\\s\\S]*?)\\n\\n`).exec(workflow)?.[1] ?? "";
+  const pickStep = step("Pick the next job");
+  // The spec is the run's ticket, on its integration branch, into the default branch.
+  for (const line of [
+    "    finish)\n",
+    'ticket="$(jq -r \'.spec\' <<< "$decision")"',
+    'branch="$(jq -r \'.base\' <<< "$decision")"',
+    'queue="$(jq -r \'.queue\' <<< "$decision")"',
+    'echo "KIND=$kind"',
+    'echo "TICKET=$ticket"',
+    'echo "BRANCH=$branch"',
+    'echo "QUEUE_LABEL=$queue"',
+  ]) {
+    assert.ok(pickStep.includes(line), line);
+  }
+  // The entrypoint learns it is finishing from KIND, and merges the default branch in.
+  assert.ok(entrypoint.includes('process.env["KIND"] === "finish"'));
+  assert.ok(workflow.includes("fetch-depth: ${{ env.KIND == 'finish' && '0' || '1' }}"));
+  // Claimed from, and handed back or re-queued to, the label it was picked by.
+  assert.ok(step("Claim the ticket").includes('--remove-label "$QUEUE_LABEL" --add-label agent:in-progress'));
+  // Pre-flight's hand-back.
+  assert.ok(workflow.includes('gh issue edit "$TICKET" --remove-label "$QUEUE_LABEL" --add-label agent:needs-human'));
+  assert.ok(workflow.includes("queue: ${{ steps.pick.outputs.queue }}"));
+  assert.ok(step("Re-queue the ticket after the usage limit").includes('--remove-label agent:in-progress --add-label "$QUEUE_LABEL"'));
+  // Only a ticket's leftover branch is deleted, never an integration branch.
+  assert.ok(workflow.includes('if [ -z "$PR_NUMBER" ] && [[ "$BRANCH" == agent/issue-* ]]; then'));
+  assert.equal(workflow.match(/--delete "refs\/heads\/\$BRANCH"/g)?.length, 1);
 });
 
 test("Node is set up before the pick, which runs without the factory's packages", () => {

@@ -10,6 +10,8 @@ export interface ImplementerTarget {
   readonly pr: number | undefined;
   /** The Building spec a sub-ticket belongs to; undefined for a plain ticket. */
   readonly spec: number | undefined;
+  /** The ticket is a spec whose sub-tickets are all closed, finished as one PR. */
+  readonly finishing?: boolean;
 }
 
 export interface ImplementerSession {
@@ -27,6 +29,13 @@ const ALLOWED_TOOLS = [
   "Read", "Glob", "Grep", "Edit", "MultiEdit", "Write", "Bash", "Skill", "Agent", "Task", "TodoWrite",
 ];
 
+function specLine(target: ImplementerTarget): string {
+  if (target.finishing === true) {
+    return `#${target.ticket}, finishing on \`${integrationBranch(target.ticket)}\` into the default branch`;
+  }
+  return target.spec === undefined ? "none" : `#${target.spec}, built on \`${integrationBranch(target.spec)}\``;
+}
+
 export function implementerSession(
   target: ImplementerTarget,
   dirs: { readonly repoDir: string; readonly factoryDir: string },
@@ -35,7 +44,7 @@ export function implementerSession(
     prompt: [
       "/factory:implementer",
       `Ticket: #${target.ticket}`,
-      `Spec: ${target.spec === undefined ? "none" : `#${target.spec}, built on \`${integrationBranch(target.spec)}\``}`,
+      `Spec: ${specLine(target)}`,
       `Open PR: ${target.pr === undefined ? "none" : `#${target.pr}`}`,
       `Run directory: ${RUN_DIR}/`,
       `Output directory: ${OUT_DIR}/`,

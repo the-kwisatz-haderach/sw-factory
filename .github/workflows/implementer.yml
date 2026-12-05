@@ -16,6 +16,13 @@
 # commits on its branch, no force-push, the body rewritten. Without one, a
 # leftover branch of the same name is deleted before the push.
 #
+# A Building spec (`agent:spec`) whose sub-tickets are all closed is
+# finished instead, ahead of anything else: the run merges the default branch
+# into the spec's integration branch, the agent runs `## Checks` and writes
+# one PR body for the whole spec, and the PR goes from the integration branch
+# to the default branch, closing the spec. A spec review sent back continues
+# that PR the same way.
+#
 # When the pick says *decompose* instead (a Building spec with no
 # sub-issues), the implement job only claims the spec, and the `decompose`
 # job slices it into sub-tickets (§8c); `report-decompose-failure` handles
@@ -24,11 +31,13 @@
 # Every other ending leaves the ticket labelled, with a comment and the run
 # link, and pushes nothing:
 # - no `## Checks` on the default branch (pre-flight), outcome `needs-human`,
-#   or a branch that changes the `## Checks` section → `agent:needs-human`
+#   a branch that changes the `## Checks` section, or a finish whose merge
+#   of the default branch conflicts → `agent:needs-human`
 # - anything that breaks the run (a failed step, a missing or malformed
 #   outcome file, a timeout, a cancel) → `agent:failed`, by `report-failure`
 # - an agent run that ended on the subscription's usage limit → back to
-#   `agent:ready` for the next backstop, by `report-failure` (§10)
+#   the label it was claimed from (`agent:ready`, or `agent:spec` for a
+#   Building spec's finish) for the next backstop, by `report-failure` (§10)
 #
 # Brakes (docs/factory-design.md §10): one run in flight per repo and at most
 # one pending; at most DAILY_CAP runs claim a ticket per UTC day; and a run
@@ -115,6 +124,9 @@ jobs:
     # Read by report-failure, which runs even after a timeout or a cancel.
     outputs:
       ticket: ${{ steps.pick.outputs.ticket }}
+      # The label the ticket was claimed from: `agent:spec` for a Building
+      # spec's finish, else `agent:ready`.
+      queue: ${{ steps.pick.outputs.queue }}
       # Set only when the pick says decompose: the decompose job's input.
       spec: ${{ steps.pick.outputs.spec }}
       runs_today: ${{ steps.pick.outputs.runs_today }}
@@ -195,7 +207,12 @@ jobs:
       # `agent:` label yet (`ready`), which the pick already counts as Ready;
       # GITHUB_TOKEN's label writes start no run. A build has a base and a PR
       # target: the default branch for a plain ticket, the spec's integration
-      # branch `agent/spec-<n>` for a sub-ticket (SPEC set).
+      # branch `agent/spec-<n>` for a sub-ticket (SPEC set). A finish (KIND
+      # finish) takes a Building spec whose sub-tickets are all closed, ahead
+      # of any ticket, unless its PR is already open (hence the open PRs);
+      # or a spec review sent back, which continues its PR. Its ticket is the
+      # spec, its branch the integration branch, its PR target the default
+      # branch.
       - name: Pick the next job
         id: pick
         if: env.AT_CAP != 'true'
@@ -207,38 +224,55 @@ jobs:
           set -o pipefail
           FACTORY_NODE="$(command -v node)"
           echo "FACTORY_NODE=$FACTORY_NODE" >> "$GITHUB_ENV"
+          gh api --paginate --slurp "repos/$GH_REPO/pulls?state=open&per_page=100" | jq 'add // []' > "$RUNNER_TEMP/open-prs.json"
           decision="$(gh api --paginate --slurp "repos/$GH_REPO/issues?state=open&per_page=100" \
-            | jq 'add // []' | "$FACTORY_NODE" "$FACTORY/src/implementer/pick-main.ts")"
+            | jq 'add // []' | "$FACTORY_NODE" "$FACTORY/src/implementer/pick-main.ts" "$RUNNER_TEMP/open-prs.json")"
           for t in $(jq -r '.ready[]' <<< "$decision"); do
             gh issue edit "$t" --add-label agent:ready
             echo "Readied #$t, a sub-ticket of a Building spec." >> "$GITHUB_STEP_SUMMARY"
           done
-          # Decompose (§8c): this job only claims the spec; the decompose
-          # job slices it. DECOMPOSE, not SPEC: SPEC is a sub-ticket's spec.
-          spec="$(jq -r 'select(.action == "decompose") | .spec' <<< "$decision")"
-          if [ -n "$spec" ]; then
-            echo "DECOMPOSE=$spec" >> "$GITHUB_ENV"
-            { echo "spec=$spec"; echo "runs_today=$RUNS_TODAY"; } >> "$GITHUB_OUTPUT"
-            echo "Building spec #$spec has no sub-issues: the decompose job slices it." | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          ticket="$(jq -r 'select(.action == "build") | .ticket' <<< "$decision")"
-          if [ -z "$ticket" ]; then
-            echo "No buildable \`agent:ready\` ticket (a sub-ticket counts only on a Building spec's frontier); nothing to do." \
-              | tee -a "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
+          kind="$(jq -r '.action' <<< "$decision")"
+          # QUEUE_LABEL: the label the run claims from, and hands back or
+          # re-queues to.
+          case "$kind" in
+            # Decompose (§8c): this job only claims the spec; the decompose
+            # job slices it. DECOMPOSE, not SPEC: SPEC is a sub-ticket's spec.
+            decompose)
+              spec="$(jq -r '.spec' <<< "$decision")"
+              echo "DECOMPOSE=$spec" >> "$GITHUB_ENV"
+              { echo "spec=$spec"; echo "runs_today=$RUNS_TODAY"; } >> "$GITHUB_OUTPUT"
+              echo "Building spec #$spec has no sub-issues: the decompose job slices it." | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0 ;;
+            build)
+              ticket="$(jq -r '.ticket' <<< "$decision")"
+              branch="agent/issue-$ticket"
+              queue=agent:ready
+              echo "SPEC=$(jq -r '.spec // empty' <<< "$decision")" >> "$GITHUB_ENV" ;;
+            # The spec is the run's ticket, on its integration branch.
+            finish)
+              ticket="$(jq -r '.spec' <<< "$decision")"
+              branch="$(jq -r '.base' <<< "$decision")"
+              queue="$(jq -r '.queue' <<< "$decision")" ;;
+            *)
+              echo "No buildable \`agent:ready\` ticket (a sub-ticket counts only on a Building spec's frontier) and no spec to finish; nothing to do." \
+                | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0 ;;
+          esac
           {
+            echo "KIND=$kind"
             echo "TICKET=$ticket"
-            echo "BRANCH=agent/issue-$ticket"
-            echo "SPEC=$(jq -r '.spec // empty' <<< "$decision")"
+            echo "BRANCH=$branch"
+            echo "QUEUE_LABEL=$queue"
             echo "BASE_BRANCH=$(jq -r '.base' <<< "$decision")"
             echo "PR_BASE=$(jq -r '.prTarget' <<< "$decision")"
           } >> "$GITHUB_ENV"
           if [ -n "$REWORK_TICKET" ] && [ "$REWORK_TICKET" = "$ticket" ]; then
             echo "ROUND=$REWORK_ROUND" >> "$GITHUB_ENV"
           fi
-          echo "ticket=$ticket" >> "$GITHUB_OUTPUT"
+          {
+            echo "ticket=$ticket"
+            echo "queue=$queue"
+          } >> "$GITHUB_OUTPUT"
 
       # Before the claim and before any tokens are spent: without `## Checks`
       # on the default branch there is nothing to judge the work by.
@@ -252,18 +286,19 @@ jobs:
             exit 0
           fi
           gh issue comment "$TICKET" --body-file - <<EOF
-          The factory can't start on this ticket: \`CLAUDE.md\` on \`$DEFAULT_BRANCH\` has no \`## Checks\` section, so there are no commands to judge the work by. Add one on \`$DEFAULT_BRANCH\`, then re-add \`agent:ready\`.
+          The factory can't start on this ticket: \`CLAUDE.md\` on \`$DEFAULT_BRANCH\` has no \`## Checks\` section, so there are no commands to judge the work by. Add one on \`$DEFAULT_BRANCH\`, then re-add \`$QUEUE_LABEL\`.
 
           Run: $RUN_URL
           EOF
-          gh issue edit "$TICKET" --remove-label agent:ready --add-label agent:needs-human
+          gh issue edit "$TICKET" --remove-label "$QUEUE_LABEL" --add-label agent:needs-human
           echo "Pre-flight: no \`## Checks\` in \`CLAUDE.md\` on \`$DEFAULT_BRANCH\`; ticket handed back." >> "$GITHUB_STEP_SUMMARY"
           # Nothing else runs for this ticket.
           echo "TICKET=" >> "$GITHUB_ENV"
 
       # The step's name and the job's id are a contract: runs-today counts
-      # today's runs by them (scripts/test/runs-today-contract.test.sh). A
-      # decompose run claims its spec here too, so it counts in the cap.
+      # today's runs by them (scripts/test/runs-today-contract.test.sh), a
+      # spec's finishing run included. A decompose run claims its spec here
+      # too, so it counts in the cap.
       - name: Claim the ticket
         if: env.TICKET != '' || env.DECOMPOSE != ''
         env:
@@ -273,7 +308,7 @@ jobs:
             gh issue edit "$DECOMPOSE" --remove-label agent:spec --add-label agent:in-progress
             exit 0
           fi
-          gh issue edit "$TICKET" --remove-label agent:ready --add-label agent:in-progress
+          gh issue edit "$TICKET" --remove-label "$QUEUE_LABEL" --add-label agent:in-progress
 
       # An open PR from the ticket's branch means rework on request: the run
       # continues that PR rather than starting over from its base.
@@ -303,8 +338,13 @@ jobs:
         uses: actions/checkout@v6
         with:
           # The PR branch when continuing a PR, else the pick's base: the
-          # default branch, or a sub-ticket's integration branch.
+          # default branch, or a sub-ticket's integration branch. A finish's
+          # base and branch are both the integration branch.
           ref: ${{ env.PR_NUMBER != '' && env.BRANCH || env.BASE_BRANCH }}
+          # A finish merges the default branch in, so needs its history and
+          # origin/<default>, which a full fetch brings. Strings, since a
+          # number 0 reads as false in an expression.
+          fetch-depth: ${{ env.KIND == 'finish' && '0' || '1' }}
           persist-credentials: false
 
       # The sandbox's toolchain, outside the agent: scripts/setup-sandbox (the
@@ -325,7 +365,10 @@ jobs:
 
       # The entrypoint (src/implementer/main.ts) makes the ticket's branch (or
       # stays on the PR's), sets BASE_SHA, writes the run directory and the
-      # claude[bot] commit identity, then runs the agent session in bwrap: the
+      # claude[bot] commit identity, then runs the agent session in bwrap. A
+      # finish first merges the default branch into the integration branch
+      # as claude[bot]; on a conflict it lists the files in
+      # $RUNNER_TEMP/merge-conflicts.txt and runs no session. The session: the
       # model token its only variable, the plugin and the run directory
       # read-only, the git dir's config and hooks read-only (Sandcastle's own
       # guard), Opus, the tools listed in src/implementer/session.ts and
@@ -358,7 +401,7 @@ jobs:
       # A run that ended on the usage limit is re-queued, not failed (§10).
       # The step fails the job whatever the agent step's own outcome, so
       # nothing below can push partial work or chain; report-failure moves the
-      # ticket back to `agent:ready`. CLAUDE_CODE_RETRY_WATCHDOG is never
+      # ticket back to the label it was claimed from. CLAUDE_CODE_RETRY_WATCHDOG is never
       # passed into the sandbox, so the agent fails fast at the limit rather
       # than waiting out the reset.
       - name: Check for the usage limit
@@ -393,12 +436,26 @@ jobs:
       # Nothing is pushed. The agent's own question is posted as claude[bot],
       # the factory's notes and the label as GITHUB_TOKEN.
       - name: Hand the ticket back to a human
-        if: steps.outcome.outputs.route == 'needs-human' || steps.outcome.outputs.route == 'checks-changed'
+        if: >-
+          steps.outcome.outputs.route == 'needs-human'
+          || steps.outcome.outputs.route == 'checks-changed'
+          || steps.outcome.outputs.route == 'merge-conflict'
         env:
           GH_TOKEN: ${{ github.token }}
           ROUTE: ${{ steps.outcome.outputs.route }}
         run: |
-          if [ "$ROUTE" = "needs-human" ]; then
+          if [ "$ROUTE" = "merge-conflict" ]; then
+            # A finish: the spec waits for the owner to merge by hand.
+            {
+              echo "The factory can't finish this spec: merging \`$DEFAULT_BRANCH\` into \`$BRANCH\` conflicts in these files, so nothing was pushed and no PR opened:"
+              echo
+              while IFS= read -r file; do echo "- \`$file\`"; done < "$RUNNER_TEMP/merge-conflicts.txt"
+              echo
+              echo "Merge \`$DEFAULT_BRANCH\` into \`$BRANCH\` and push, then re-add \`$QUEUE_LABEL\`."
+              echo
+              echo "Run: $RUN_URL"
+            } | gh issue comment "$TICKET" --body-file -
+          elif [ "$ROUTE" = "needs-human" ]; then
             token="$("$FACTORY/scripts/implementer/claude-app-token" mint)"
             echo "::add-mask::$token"
             trap '"$FACTORY/scripts/implementer/claude-app-token" revoke "$token"' EXIT
@@ -406,7 +463,7 @@ jobs:
               | GH_TOKEN="$token" gh issue comment "$TICKET" --body-file -
           else
             {
-              echo "The work on \`$BRANCH\` changes \`CLAUDE.md\`'s \`## Checks\` section, so it can't be judged by the commands on \`$DEFAULT_BRANCH\`. A retry can't pass until that change lands on \`$DEFAULT_BRANCH\` or is dropped from the branch. Then re-add \`agent:ready\`."
+              echo "The work on \`$BRANCH\` changes \`CLAUDE.md\`'s \`## Checks\` section, so it can't be judged by the commands on \`$DEFAULT_BRANCH\`. A retry can't pass until that change lands on \`$DEFAULT_BRANCH\` or is dropped from the branch. Then re-add \`$QUEUE_LABEL\`."
               echo
               # Tildes: the section's own ``` fence shows up in the diff as
               # " ```", which would close a backtick fence early.
@@ -431,10 +488,11 @@ jobs:
           remote="https://x-access-token:${token}@${GITHUB_SERVER_URL#https://}/${GH_REPO}.git"
           git() { command git -c "http.${GITHUB_SERVER_URL}/.extraheader=" "$@"; }
 
-          # Without an open PR, a leftover branch (its PR closed or merged) is
-          # deleted, so the fresh branch from its base can be pushed
-          # without a force-push.
-          if [ -z "$PR_NUMBER" ]; then
+          # Without an open PR, a ticket's leftover branch (its PR closed or
+          # merged) is deleted, so the fresh branch from its base can be
+          # pushed without a force-push. Never an integration branch, which
+          # holds a spec's work: a finish's push is a fast-forward of it.
+          if [ -z "$PR_NUMBER" ] && [[ "$BRANCH" == agent/issue-* ]]; then
             leftover="$(git ls-remote --heads "$remote" "refs/heads/$BRANCH" | cut -f1)"
             if [ -n "$leftover" ]; then
               git push "$remote" --delete "refs/heads/$BRANCH"
@@ -481,6 +539,7 @@ jobs:
           steps.outcome.outputs.route == 'done'
           || steps.outcome.outputs.route == 'needs-human'
           || steps.outcome.outputs.route == 'checks-changed'
+          || steps.outcome.outputs.route == 'merge-conflict'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -489,8 +548,10 @@ jobs:
         run: |
           set -o pipefail
           echo "CHAINED=no: the chain step broke" >> "$GITHUB_ENV"
+          gh api --paginate --slurp "repos/$GH_REPO/pulls?state=open&per_page=100" | jq 'add // []' > "$RUNNER_TEMP/open-prs.json"
           decision="$(gh api --paginate --slurp "repos/$GH_REPO/issues?state=open&per_page=100" \
-            | jq 'add // []' | "$FACTORY_NODE" "$FACTORY/src/implementer/pick-main.ts")"
+            | jq 'add // []' | "$FACTORY_NODE" "$FACTORY/src/implementer/pick-main.ts" "$RUNNER_TEMP/open-prs.json")"
+          # The ticket to build, or the spec to finish or decompose.
           next="$(jq -r 'select(.action != "nothing") | .ticket // .spec' <<< "$decision")"
           if ! decision="$("$FACTORY/scripts/implementer/should-chain" "$ROUTE" "$RUNS_TODAY" "$DAILY_CAP" "$next")"; then
             echo "CHAINED=$decision" >> "$GITHUB_ENV"
@@ -564,7 +625,8 @@ jobs:
   # failure() steps (docs/factory-design.md §13 item 4). Any run that claimed a
   # ticket and then broke lands here; the steps that push are gated on a clean
   # `done`, so nothing partial was pushed. A run that hit the usage limit lands
-  # here too, but isn't a failure: its ticket goes back to `agent:ready`.
+  # here too, but isn't a failure: its ticket goes back to the label it was
+  # claimed from.
   report-failure:
     needs: implement
     if: (failure() || cancelled()) && needs.implement.outputs.ticket != ''
@@ -579,6 +641,8 @@ jobs:
       TICKET: ${{ needs.implement.outputs.ticket }}
       AUTH_FAILED: ${{ needs.implement.outputs.auth_failed }}
       USAGE_LIMITED: ${{ needs.implement.outputs.usage_limited }}
+      # `agent:spec` for a Building spec's finish, else `agent:ready`.
+      QUEUE_LABEL: ${{ needs.implement.outputs.queue }}
     steps:
       # Re-queued, not failed (§10). The label is written with GITHUB_TOKEN,
       # whose events start no runs, so the ticket waits for the next daily
@@ -588,18 +652,18 @@ jobs:
         if: env.AUTH_FAILED != 'true' && env.USAGE_LIMITED == 'true'
         run: |
           printf 'Usage limit hit, re-queued for the next backstop.\n\nRun: %s\n' "$RUN_URL" | gh issue comment "$TICKET" --body-file -
-          gh issue edit "$TICKET" --remove-label agent:in-progress --add-label agent:ready
+          gh issue edit "$TICKET" --remove-label agent:in-progress --add-label "$QUEUE_LABEL"
 
       - name: Mark the ticket failed
         if: env.AUTH_FAILED == 'true' || env.USAGE_LIMITED != 'true'
         run: |
           if [ "$AUTH_FAILED" = "true" ]; then
-            reason="The Claude token was rejected (\`authentication_failed\`): it has expired or been revoked. Rotate the Claude token (\`CLAUDE_CODE_OAUTH_TOKEN\`), then re-add \`agent:ready\`."
+            reason="The Claude token was rejected (\`authentication_failed\`): it has expired or been revoked. Rotate the Claude token (\`CLAUDE_CODE_OAUTH_TOKEN\`), then re-add \`$QUEUE_LABEL\`."
           else
-            reason="The implementer run broke before it finished (a failed step, a timeout or a cancel). See the run for what went wrong, then re-add \`agent:ready\` to retry."
+            reason="The implementer run broke before it finished (a failed step, a timeout or a cancel). See the run for what went wrong, then re-add \`$QUEUE_LABEL\` to retry."
           fi
           printf '%s\n\nRun: %s\n' "$reason" "$RUN_URL" | gh issue comment "$TICKET" --body-file -
-          gh issue edit "$TICKET" --remove-label agent:ready --remove-label agent:in-progress --add-label agent:failed
+          gh issue edit "$TICKET" --remove-label "$QUEUE_LABEL" --remove-label agent:in-progress --add-label agent:failed
 
   # The decompose task (docs/factory-design.md §8c): when the pick says
   # *decompose*, the implement job has claimed the spec (`agent:spec` →
@@ -743,8 +807,9 @@ jobs:
           set -o pipefail
           echo "CHAINED=no: the chain step broke" >> "$GITHUB_ENV"
           route="$(jq -r 'if (.tickets | length) > 0 then "done" else "needs-human" end' "$RUNNER_TEMP/decompose-plan.json")"
+          gh api --paginate --slurp "repos/$GH_REPO/pulls?state=open&per_page=100" | jq 'add // []' > "$RUNNER_TEMP/open-prs.json"
           decision="$(gh api --paginate --slurp "repos/$GH_REPO/issues?state=open&per_page=100" \
-            | jq 'add // []' | node "$FACTORY/src/implementer/pick-main.ts")"
+            | jq 'add // []' | node "$FACTORY/src/implementer/pick-main.ts" "$RUNNER_TEMP/open-prs.json")"
           next="$(jq -r 'select(.action != "nothing") | .ticket // .spec' <<< "$decision")"
           if ! decision="$("$FACTORY/scripts/implementer/should-chain" "$route" "$RUNS_TODAY" "$DAILY_CAP" "$next")"; then
             echo "CHAINED=$decision" >> "$GITHUB_ENV"

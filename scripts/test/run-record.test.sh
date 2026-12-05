@@ -79,6 +79,10 @@ FACTS=("${implementer[@]}" ROUTE=checks-changed)
 expect_output "implementer summary: a branch that changes ## Checks" \
   "- **Outcome:** \`needs-human\`: the branch changes \`CLAUDE.md\`'s \`## Checks\` section" \
   line Outcome summary implementer
+FACTS=("${implementer[@]}" ROUTE=merge-conflict)
+expect_output "implementer summary: a finishing run whose merge of the default branch conflicted" \
+  "- **Outcome:** \`needs-human\`: merging the default branch into the integration branch conflicts" \
+  line Outcome summary implementer
 FACTS=("${implementer[@]}" ROUTE=done JOB_STATUS=failure)
 expect_output "implementer summary: a route, then a later step broke" \
   "- **Outcome:** \`failed\` (job failure, after route \`done\`)" line Outcome summary implementer

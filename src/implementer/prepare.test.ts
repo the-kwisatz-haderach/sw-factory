@@ -58,6 +58,10 @@ case "$*" in
     echo '[{"number":15,"title":"Add one","body":"Prints one.\\n\\nCloses #5","url":"https://example.test/pull/15"}]' ;;
   "pr list --repo o/r --head agent/issue-6 --base agent/spec-9 --state merged --json number,title,body,url")
     echo '[]' ;;
+  "api --paginate --slurp repos/o/r/issues/9/sub_issues?per_page=100")
+    echo '[[{"number":5,"title":"Add one","state":"closed","state_reason":"completed"}],[{"number":3,"title":"Add two","state":"closed","state_reason":"completed"}]]' ;;
+  "pr list --repo o/r --head agent/issue-3 --base agent/spec-9 --state merged --json number,title,body,url")
+    echo '[{"number":16,"title":"Add two","body":"Prints two.\\n\\nCloses #3","url":"https://example.test/pull/16"}]' ;;
   *) echo "unexpected gh $*" >&2; exit 1 ;;
 esac
 `,
@@ -77,7 +81,7 @@ test("a new ticket branches from the default branch and gets its run directory",
     factoryDir, repoDir: repo, repo: "o/r", ticket: 3, branch: "agent/issue-3", pr: undefined, spec: undefined,
   });
 
-  assert.deepEqual(context, { baseSha: main });
+  assert.deepEqual(context, { baseSha: main, conflicts: [] });
   assert.equal(git(repo, "rev-parse", "--abbrev-ref", "HEAD"), "agent/issue-3");
   assert.equal(
     readFileSync(join(repo, ".factory-run/ticket.md"), "utf8"),
@@ -103,7 +107,7 @@ test("a sub-ticket branches from its spec's integration branch and gets the spec
     factoryDir, repoDir: repo, repo: "o/r", ticket: 3, branch: "agent/issue-3", pr: undefined, spec: 9,
   });
 
-  assert.deepEqual(context, { baseSha: integrationTip });
+  assert.deepEqual(context, { baseSha: integrationTip, conflicts: [] });
   assert.equal(git(repo, "rev-parse", "--abbrev-ref", "HEAD"), "agent/issue-3");
   assert.equal(readFileSync(join(repo, ".factory-run/spec.md"), "utf8"), "# #9: Count to three\n\nSlices: two, then three.\n\n");
   assert.equal(
@@ -113,6 +117,78 @@ test("a sub-ticket branches from its spec's integration branch and gets the spec
       "\n---\n\n## #6: Add zero, closed as not planned, with no merged PR\n",
   );
   assert.equal(git(repo, "status", "--porcelain", "--ignored=no"), "");
+});
+
+/**
+ * A Building spec #9 as a finishing run finds it: its integration branch
+ * `agent/spec-9`, checked out, holding its sub-PRs, and the default branch
+ * moved on since it was cut by `onMain`'s commit.
+ */
+function finishingRepo(name: string, onMain: Record<string, string>): { repo: string; integrationTip: string; mainTip: string } {
+  const { repo } = makeRepo(name, false);
+  git(repo, "checkout", "-qb", "agent/spec-9");
+  writeFileSync(join(repo, "app.sh"), "one\nzero\n");
+  writeFileSync(join(repo, "notes.md"), "spec notes\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-qm", "Add one (#15)");
+  const integrationTip = git(repo, "rev-parse", "HEAD");
+  git(repo, "checkout", "-q", "main");
+  for (const [path, content] of Object.entries(onMain)) writeFileSync(join(repo, path), content);
+  git(repo, "add", "-A");
+  git(repo, "commit", "-qm", "moved on");
+  const mainTip = git(repo, "rev-parse", "HEAD");
+  git(repo, "checkout", "-q", "agent/spec-9");
+  return { repo, integrationTip, mainTip };
+}
+
+const finishSpec9 = (repo: string) =>
+  prepareImplementerContext({
+    factoryDir, repoDir: repo, repo: "o/r", ticket: 9, branch: "agent/spec-9", pr: undefined, spec: undefined,
+    finish: { defaultRef: "main" },
+  });
+
+test("finishing a spec merges the default branch into its integration branch as claude[bot], and starts after the merge", async () => {
+  const { repo, integrationTip, mainTip } = finishingRepo("finish", { "lib.sh": "lib\n" });
+
+  const context = await finishSpec9(repo);
+
+  const head = git(repo, "rev-parse", "HEAD");
+  assert.deepEqual(context, { baseSha: head, conflicts: [] });
+  assert.equal(git(repo, "rev-parse", "--abbrev-ref", "HEAD"), "agent/spec-9");
+  // A merge commit on the integration tip, so the push is a fast-forward.
+  assert.equal(git(repo, "log", "-1", "--format=%P%n%an <%ae>%n%s", "HEAD"),
+    `${integrationTip} ${mainTip}\nclaude[bot] <209825114+claude[bot]@users.noreply.github.com>\nMerge main into agent/spec-9`);
+  assert.equal(
+    readFileSync(join(repo, ".factory-run/ticket.md"), "utf8"),
+    "# #9: Count to three\n\nSlices: two, then three.\n\n",
+  );
+  assert.equal(
+    readFileSync(join(repo, ".factory-run/sub-tickets.md"), "utf8"),
+    "# The sub-tickets of #9, merged into `agent/spec-9`\n" +
+      "\n---\n\n## #5: Add one, merged by PR #15: Add one\n\nhttps://example.test/pull/15\n\nPrints one.\n\nCloses #5\n" +
+      "\n---\n\n## #3: Add two, merged by PR #16: Add two\n\nhttps://example.test/pull/16\n\nPrints two.\n\nCloses #3\n",
+  );
+  for (const file of ["spec.md", "blockers.md"]) assert.equal(existsSync(join(repo, ".factory-run", file)), false, file);
+  assert.equal(git(repo, "status", "--porcelain", "--ignored=no"), "");
+});
+
+test("finishing a spec already up to date with the default branch makes no merge commit", async () => {
+  const { repo } = finishingRepo("up-to-date", { "lib.sh": "lib\n" });
+  git(repo, "merge", "-q", "--no-edit", "main");
+  const merged = git(repo, "rev-parse", "HEAD");
+  assert.deepEqual(await finishSpec9(repo), { baseSha: merged, conflicts: [] });
+});
+
+test("a conflicting merge lists the conflicting files and leaves the integration branch as it was", async () => {
+  const { repo, integrationTip } = finishingRepo("conflict", { "app.sh": "one\nthree\n", "notes.md": "main notes\n", "lib.sh": "lib\n" });
+
+  const context = await finishSpec9(repo);
+
+  assert.deepEqual(context, { baseSha: integrationTip, conflicts: ["app.sh", "notes.md"] });
+  assert.equal(git(repo, "rev-parse", "HEAD"), integrationTip);
+  assert.equal(git(repo, "status", "--porcelain", "--ignored=no"), "");
+  // No session runs, so it gets no run context.
+  assert.equal(existsSync(join(repo, ".factory-run/ticket.md")), false);
 });
 
 test("commits are made as claude[bot]", async () => {
@@ -133,7 +209,7 @@ test("continuing a PR stays on its branch, starts from its head and renders its 
     factoryDir, repoDir: repo, repo: "o/r", ticket: 3, branch: "agent/issue-3", pr: 12, spec: undefined,
   });
 
-  assert.deepEqual(context, { baseSha: head });
+  assert.deepEqual(context, { baseSha: head, conflicts: [] });
   assert.equal(git(repo, "rev-parse", "--abbrev-ref", "HEAD"), "agent/issue-3");
   assert.equal(
     readFileSync(join(repo, ".factory-run/pr.md"), "utf8"),
