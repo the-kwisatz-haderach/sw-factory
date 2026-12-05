@@ -1,0 +1,22 @@
+{
+  "$comment": "The names registry: the one place the factory's names are spelled. Read it through scripts/names (shell), scripts/names.jq (jq) or src/names.ts (TypeScript); scripts/check-conventions rejects a name spelled anywhere else. Each family maps a key to its name, or to an object with a `name` (a label also holds the description and colour opt-in creates it with).",
+  "labels": {
+    "ready": { "name": "agent:ready", "color": "0e8a16", "description": "Queued for the implementer" },
+    "inProgress": { "name": "agent:in-progress", "color": "fbca04", "description": "An implementer run has claimed this ticket" },
+    "inReview": { "name": "agent:in-review", "color": "1d76db", "description": "PR open; waiting on automated review or the owner" },
+    "needsHuman": { "name": "agent:needs-human", "color": "d93f0b", "description": "Handed back: change the ticket, then re-add agent:ready" },
+    "failed": { "name": "agent:failed", "color": "b60205", "description": "The run broke; re-add agent:ready to retry" },
+    "explore": { "name": "agent:explore", "color": "5319e7", "description": "Queued for explore: does it have merit, and is it an easy call?" },
+    "spec": { "name": "agent:spec", "color": "006b75", "description": "A spec being built whole: decomposed, built on its integration branch, one PR" }
+  },
+  "branches": {
+    "issue": "agent/issue-",
+    "spec": "agent/spec-"
+  },
+  "routes": {
+    "done": "done",
+    "needsHuman": "needs-human",
+    "checksChanged": "checks-changed",
+    "mergeConflict": "merge-conflict"
+  }
+}

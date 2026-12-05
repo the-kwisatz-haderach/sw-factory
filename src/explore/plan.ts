@@ -9,6 +9,7 @@
 
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { labels } from "../names.ts";
 import { EXPLORE_LABEL } from "./prepare.ts";
 
 /** The findings file, in the agent's output directory. */
@@ -49,9 +50,9 @@ type Condition = keyof typeof CONDITIONS;
 const CONDITION_KEYS = Object.keys(CONDITIONS) as Condition[];
 
 /** Every claimed ticket is in progress; a write moves it to one of these. */
-export const CLAIMED_LABEL = "agent:in-progress";
-export const READY_LABEL = "agent:ready";
-export const NEEDS_HUMAN_LABEL = "agent:needs-human";
+export const CLAIMED_LABEL = labels.inProgress;
+export const READY_LABEL = labels.ready;
+export const NEEDS_HUMAN_LABEL = labels.needsHuman;
 
 export interface PlannedWrite {
   readonly ticket: number;
@@ -133,13 +134,13 @@ const RULES: Record<
   decide: {
     refusals: (f) => needsQuestion(f),
     headline: () =>
-      "**Recommendation:** Needs human. This isn't an easy call: answer the questions below, then add `agent:ready`, or re-add `agent:explore` to explore it again with your answers.",
+      `**Recommendation:** Needs human. This isn't an easy call: answer the questions below, then add \`${READY_LABEL}\`, or re-add \`${EXPLORE_LABEL}\` to explore it again with your answers.`,
     add: NEEDS_HUMAN_LABEL,
   },
   "close-not-planned": {
     refusals: (f) => [...(f.merit === "yes" ? [`"close-not-planned" is refused: merit is "yes".`] : []), ...needsQuestion(f)],
     headline: () =>
-      "**Recommendation:** Close as not planned: the reason is under Proposed change. The factory never closes a ticket: close it yourself if you agree, or say why it has merit and re-add `agent:explore`.",
+      `**Recommendation:** Close as not planned: the reason is under Proposed change. The factory never closes a ticket: close it yourself if you agree, or say why it has merit and re-add \`${EXPLORE_LABEL}\`.`,
     add: NEEDS_HUMAN_LABEL,
   },
   "close-duplicate": {
@@ -148,7 +149,7 @@ const RULES: Record<
       ...needsQuestion(f),
     ],
     headline: (f) =>
-      `**Recommendation:** Close as a duplicate of #${f.duplicateOf}. The factory never closes a ticket: close it yourself if you agree, or say how it differs and re-add \`agent:explore\`.`,
+      `**Recommendation:** Close as a duplicate of #${f.duplicateOf}. The factory never closes a ticket: close it yourself if you agree, or say how it differs and re-add \`${EXPLORE_LABEL}\`.`,
     add: NEEDS_HUMAN_LABEL,
   },
 };

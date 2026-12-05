@@ -33,7 +33,7 @@ test("the filing decision files the entrypoint's plan as it is", (t) => {
 test("the plan's candidate label is the one the gate, the prep and the filing step use", () => {
   assert.equal(CANDIDATE_LABEL, "architecture-candidate");
   assert.ok(read("scripts/architecture-scan/gate").includes(`--label ${CANDIDATE_LABEL} `));
-  assert.ok(read("scripts/architecture-scan/to-file").includes(`.labels == ["${CANDIDATE_LABEL}", "agent:needs-human"]`));
+  assert.ok(read("scripts/architecture-scan/to-file").includes(`.labels == ["${CANDIDATE_LABEL}", name("labels.needsHuman")]`));
   const workflow = read(".github/workflows/architecture-scan.yml");
   assert.ok(workflow.includes(`gh label create ${CANDIDATE_LABEL} `));
   assert.ok(workflow.includes(`--search ${CANDIDATE_LABEL} `));

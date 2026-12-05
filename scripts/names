@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Usage: names <family>.<key> | names <family>
+# Prints a factory name from the names registry (names.json, through
+# scripts/names.jq): the one at <family>.<key>, as in `names branches.issue`,
+# or every name in a family, one a line, in the registry's order. A script
+# reads its names here rather than spelling them (check-conventions), by
+# path from its own directory: `here="$(cd "$(dirname "$0")" && pwd)"`, then
+# `"$here/../names" labels.ready` (`"$here/names"` from scripts/ itself). Its
+# jq reads them through scripts/names.jq, with `jq -L "$here/.."` the same way.
+# Exits 1 for a key or family the registry doesn't hold.
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+case "$1" in
+  *.*) jq -nr -L "$here" --arg key "$1" 'include "names"; name($key)' || exit 1 ;;
+  *) jq -nr -L "$here" --arg family "$1" 'include "names"; names_of($family) | if . == [] then error("no family \($family)") else .[] end' || exit 1 ;;
+esac

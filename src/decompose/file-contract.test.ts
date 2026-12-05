@@ -15,7 +15,6 @@ import { CLAIMED_LABEL, NEEDS_HUMAN_LABEL, PLAN_FILE, planFiling, READY_LABEL, S
 const root = resolve(import.meta.dirname, "../..");
 const read = (path: string) => readFileSync(resolve(root, path), "utf8");
 const skill = read("skills/decompose/SKILL.md");
-const fileScript = read("scripts/decompose/file");
 const workflow = read(".github/workflows/implementer.yml");
 /** A job's block in implementer.yml, from its key to the next job's. */
 function job(name: string): string {
@@ -56,21 +55,17 @@ fi
   assert.equal(out.trimEnd().split("\n").at(-1), "Filed 3 sub-tickets of #40: #41, #42, #43.");
 });
 
-test("the plan's labels are the ones the pick, the claim, the filing and report-decompose-failure use", () => {
+test("the plan's labels are the ones the pick, the claim and report-decompose-failure use", () => {
   assert.deepEqual([CLAIMED_LABEL, SPEC_LABEL, NEEDS_HUMAN_LABEL, READY_LABEL], [
     "agent:in-progress", "agent:spec", "agent:needs-human", "agent:ready",
   ]);
   assert.equal(SPEC_LABEL, PICK_SPEC);
   assert.equal(READY_LABEL, PICK_READY);
-  assert.ok(fileScript.includes(`gh issue edit "$number" --add-label ${READY_LABEL} `));
   assert.ok(workflow.includes(`gh issue edit "$DECOMPOSE" --remove-label ${SPEC_LABEL} --add-label ${CLAIMED_LABEL}`));
   // report-decompose-failure makes the move scripts/decompose/after-failure decides.
   const failure = job("report-decompose-failure");
   assert.ok(failure.includes(`.factory-plugin/scripts/decompose/after-failure "$RESULT"`));
   assert.ok(failure.includes(`gh issue edit "$SPEC" --remove-label "$(jq -r .remove <<< "$decision")" --add-label "$(jq -r .add <<< "$decision")"`));
-  const afterFailure = read("scripts/decompose/after-failure");
-  assert.ok(afterFailure.includes(`{remove: "${CLAIMED_LABEL}", add: "${SPEC_LABEL}",`));
-  assert.ok(afterFailure.includes(`{remove: "${SPEC_LABEL},${CLAIMED_LABEL}", add: "agent:failed",`));
 });
 
 test("the decompose job files the plan the entrypoint wrote, after the session and the usage check", () => {

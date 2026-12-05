@@ -51,7 +51,7 @@ expect_output "nothing next doesn't chain" \
   run PICK='{"action":"nothing","ready":[]}' "done"
 expect_output "and dispatches nothing" "" grep dispatches "$tmp/log"
 expect_output "a failed route doesn't chain" \
-  "no: the run did not end in \`done\` or \`needs-human\`" run PICK='{"action":"build","ticket":7}' failed
+  "no: the agent did not end the run on purpose, in \`done\` or a hand-back to a human" run PICK='{"action":"build","ticket":7}' failed
 expect_output "a refused dispatch says so" "no: the dispatch failed" \
   run PICK='{"action":"build","ticket":7}' DISPATCH_FAILS=1 "done"
 expect_status "and fails" 1 run PICK='{"action":"build","ticket":7}' DISPATCH_FAILS=1 "done"

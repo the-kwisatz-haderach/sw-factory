@@ -7,21 +7,22 @@
 # finish or decompose, empty for none. Chains (exit 0)
 # only after a run the agent ended on purpose (`done`, `needs-human`, or the
 # `needs-human` hand-backs for a changed `## Checks` section or a finishing
-# run's merge conflict), while the cap
+# run's merge conflict: every route in the names registry), while the cap
 # leaves room for the next run as well as this one, and while a ticket or spec waits.
 # Otherwise exits 1. Prints the reason either way, for the job summary.
 set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
 route="$1" runs="$2" cap="$3" next="$4"
-case "$route" in
-  done|needs-human|checks-changed|merge-conflict) ;;
-  *) echo "no: the run did not end in \`done\` or \`needs-human\`"; exit 1 ;;
-esac
+if ! grep -qxF -- "$route" <<< "$("$here/../names" routes)"; then
+  echo "no: the agent did not end the run on purpose, in \`done\` or a hand-back to a human"
+  exit 1
+fi
 if [ "$((runs + 1))" -ge "$cap" ]; then
   echo "no: this run reached the daily cap of $cap"
   exit 1
 fi
 if [ -z "$next" ]; then
-  echo "no: no buildable \`agent:ready\` ticket, or spec to finish or decompose, remains"
+  echo "no: no buildable \`$("$here/../names" labels.ready)\` ticket, or spec to finish or decompose, remains"
   exit 1
 fi
 echo "yes: #$next is the next the pick would build, finish or decompose"

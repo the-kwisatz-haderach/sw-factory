@@ -12,13 +12,15 @@
 # anything else is refused (exit 2), so not a single issue is filed.
 set -euo pipefail
 planned="${1:?usage: to-file <planned-issues.json>}"
+here="$(cd "$(dirname "$0")" && pwd)"
 
-jq -ce '
+jq -ce -L "$here/.." '
+  include "names";
   if type == "array"
     and all(.[]; type == "object"
       and (.title | type == "string" and . != "")
       and (.body | type == "string")
-      and .labels == ["architecture-candidate", "agent:needs-human"])
+      and .labels == ["architecture-candidate", name("labels.needsHuman")])
   then {
     issues: map({title, body, labels}),
     summary: (length as $n

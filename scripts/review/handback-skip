@@ -7,11 +7,14 @@
 # if the file isn't a ticket, so an API error never reads as a reason to skip.
 set -euo pipefail
 ticket="$1"
-jq -r '
-  if (.state | type) != "string" or (.labels | type) != "array"
+here="$(cd "$(dirname "$0")" && pwd)"
+jq -r -L "$here/.." '
+  include "names";
+  name("labels.inReview") as $in_review
+  |   if (.state | type) != "string" or (.labels | type) != "array"
   then error("not a ticket") else . end
   | [.labels[].name] as $labels
   | if .state != "OPEN" then "Ticket #\(.number) is \(.state); left as it is."
-    elif ($labels | any(. == "agent:in-review") | not) then
-      "Ticket #\(.number) is not `agent:in-review` (\($labels | join(","))); left as it is."
+    elif ($labels | any(. == $in_review) | not) then
+      "Ticket #\(.number) is not `\($in_review)` (\($labels | join(","))); left as it is."
     else empty end' "$ticket" 2>/dev/null || exit 1

@@ -17,15 +17,20 @@ set -euo pipefail
 usage="usage: after-failure <job-result> <usage-limited> <session-started> <run-url>"
 result="${1:?$usage}" limited="${2:-false}" started="${3:-}" run_url="${4:?$usage}"
 case "$limited" in true | false) ;; *) echo "usage-limited is '$limited', not true or false." >&2; exit 1 ;; esac
+here="$(cd "$(dirname "$0")" && pwd)"
+claimed="$("$here/../names" labels.inProgress)"
+spec="$("$here/../names" labels.spec)"
+failed="$("$here/../names" labels.failed)"
 
-requeue() { jq -nc --arg comment "$1" --arg url "$run_url" \
-  '{remove: "agent:in-progress", add: "agent:spec", comment: "\($comment)\n\nRun: \($url)"}'; }
+requeue() { jq -nc --arg comment "$1" --arg url "$run_url" --arg claimed "$claimed" --arg spec "$spec" \
+  '{remove: $claimed, add: $spec, comment: "\($comment)\n\nRun: \($url)"}'; }
 
 if [ "$limited" = true ]; then
   requeue "Usage limit hit, re-queued for the next backstop."
 elif [ "$result" = cancelled ] && [ "$started" != true ]; then
   requeue "The decompose job was cancelled before its session ran, most likely replaced while it waited for the implementer's concurrency group; nothing was filed. Put back in Building for the next run."
 else
-  jq -nc --arg url "$run_url" '{remove: "agent:spec,agent:in-progress", add: "agent:failed",
-    comment: "The decompose run broke before it finished (a failed step, a timeout, a cancel, or a tickets file it refused). See the run for what went wrong, then re-add `agent:spec` to retry. Any sub-tickets it filed before it broke stay: the retry builds them instead of slicing the spec again.\n\nRun: \($url)"}'
+  jq -nc --arg url "$run_url" --arg claimed "$claimed" --arg spec "$spec" --arg failed "$failed" \
+    '{remove: "\($spec),\($claimed)", add: $failed,
+    comment: "The decompose run broke before it finished (a failed step, a timeout, a cancel, or a tickets file it refused). See the run for what went wrong, then re-add `\($spec)` to retry. Any sub-tickets it filed before it broke stay: the retry builds them instead of slicing the spec again.\n\nRun: \($url)"}'
 fi

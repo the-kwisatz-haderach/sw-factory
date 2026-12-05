@@ -9,10 +9,12 @@
 # `needs-human <failures>`.
 set -euo pipefail
 allowlist="$1" cap="$2" events="$3" statuses="$4"
-failures="$(jq -n --arg allowlist "$allowlist" --slurpfile events "$events" --slurpfile statuses "$statuses" '
+here="$(cd "$(dirname "$0")" && pwd)"
+failures="$(jq -n -L "$here/.." --arg allowlist "$allowlist" --slurpfile events "$events" --slurpfile statuses "$statuses" '
+  include "names";
   ($allowlist | split(",") | map(select(endswith("[bot]") | not))) as $owners
   | ([$events[0][]
-      | select(.event == "labeled" and .label.name == "agent:ready" and (.actor.login as $a | $owners | index($a)))
+      | select(.event == "labeled" and .label.name == name("labels.ready") and (.actor.login as $a | $owners | index($a)))
       | .created_at] | max // "") as $since
   | [$statuses[0][]
       | select(.context == "factory/review" and .state == "failure" and .created_at > $since)]

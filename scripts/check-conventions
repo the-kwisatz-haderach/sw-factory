@@ -19,6 +19,22 @@
 # - a table row right after a blank line starts a new table, so the next line
 #   is a header separator (`|---|`). Otherwise a blank line has split a table,
 #   and the rows after it render as loose text. Code fences are skipped.
+# Factory names (the names registry, names.json; `name_shapes` lists the
+# families covered):
+# - a script outside scripts/test/, or a TypeScript source that isn't a
+#   *.test.ts, spells no name outside a comment line: it reads it from the
+#   registry, and the violation names the key to read.
+# - a workflow (.github/workflows/, templates/) spells only registered names.
+# Routes (`done`, `needs-human`…) are common words, also used as outcomes,
+# scores and review decisions, so a route counts as spelled only in a route
+# position: an arm of a `case` whose subject names `route`/`ROUTE`, or the
+# value compared with or given to one (`$ROUTE = x`, `.route == 'x'`,
+# `route: "x"`). That keys on the subject, so it names every route list and
+# gate on a route and nothing else; prose, `echo done` or `case "$outcome"`
+# pass. A word there the registry has no route for (the route module's
+# `failed`) isn't a factory name, so only a workflow, where it'd be a gate
+# that never fires, names one. A contract test still checks each route is
+# acted on (src/implementer/contract.test.ts): the rule can't see a missing one.
 # Exits 1 if anything is named.
 set -euo pipefail
 root="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
@@ -149,5 +165,118 @@ while IFS= read -r f; do
     name "$f:$line" "table row after a blank line with no header separator under it: a blank line splits the table"
   done < <(split_tables "$f")
 done < <({ find . -maxdepth 1 -name '*.md'; find docs skills -name '*.md' 2>/dev/null; } | sed 's|^\./||' | sort)
+
+# name_shapes: each family of factory names the rule covers, with the shape
+# of a literal of that family (an ERE) and what to call one.
+name_shapes='branches	agent/[a-z]+-	branch prefix
+labels	agent:[a-z]+(-[a-z]+)*	label
+routes	route-position	route'
+
+# literals <file> <ere> <skip-comments>: prints `<line>\t<literal>` for each
+# literal of the shape in the file, once a line, skipping comment lines
+# (`#`, `//`, `/*`, ` *`) if asked. The shape `route-position` is
+# route_literals'.
+literals() {
+  [ "$2" != route-position ] || { route_literals "$1" "$route_names"; return; }
+  awk -v re="$2" -v skip="$3" '
+    skip && /^[[:space:]]*(#|\/\/|\/\*|\*)/ { next }
+    { split("", seen); s = $0; while (match(s, re)) { l = substr(s, RSTART, RLENGTH); if (!(l in seen)) print FNR "\t" l; seen[l]; s = substr(s, RSTART + RLENGTH) } }
+  ' "$1"
+}
+
+# route_literals <file> <routes>: prints `<line>\t<word>` for each word in a
+# route position, once a line, skipping comment lines: an arm of a `case` on
+# a route (its subject names `route` or `ROUTE`), the right side of a
+# comparison or assignment with one (`$ROUTE = x`, `.route == 'x'`,
+# `route: "x"`, `route=x`), or a list of routes whatever its subject: two or
+# more of <routes> (space-separated), at least two of them different, side by
+# side as bare words, each alone or quoted alone, separated by spaces, commas
+# or semicolons (`for r in done needs-human`, `["done", "needs-human"]`).
+# Routes are common English words, so a route word is otherwise left alone:
+# one with no other route beside it (`echo done`), a case arm off a route
+# (`case "$outcome" in done|needs-human)`), and prose, which spells routes
+# inside one quoted string (`"done or needs-human"`) or in a comment.
+route_literals() {
+  awk -v routes="$2" '
+    function emit(w) { if (!(w in seen)) print FNR "\t" w; seen[w] }
+    # list(line): emits each route in a list of two or more different ones.
+    function list(line,   s, n, t, i, w, run, word, d, distinct, j) {
+      s = line
+      gsub(/[],;(){}=[]/, " ", s)
+      n = split(s, t, /[[:space:]]+/)
+      run = 0
+      for (i = 1; i <= n + 1; i++) {
+        w = i <= n ? t[i] : ""
+        if (w ~ /^".+"$/ || w ~ /^\047.+\047$/ || w ~ /^`.+`$/) w = substr(w, 2, length(w) - 2)
+        if (i <= n && (w in route)) { word[++run] = w; continue }
+        split("", d); distinct = 0
+        for (j = 1; j <= run; j++) if (!(word[j] in d)) { d[word[j]]; distinct++ }
+        if (distinct >= 2) for (j = 1; j <= run; j++) emit(word[j])
+        run = 0
+      }
+    }
+    function arm(s,   n, alts, i) {
+      if (!match(s, /^[[:space:]]*\(?[^()[:space:]]+\)/)) return
+      n = split(substr(s, 1, RLENGTH - 1), alts, "|")
+      for (i = 1; i <= n; i++) { sub(/^[[:space:](]+/, "", alts[i]); if (alts[i] ~ /^[a-z][a-z-]*$/) emit(alts[i]) }
+    }
+    BEGIN {
+      n = split(routes, r, " "); for (i = 1; i <= n; i++) route[r[i]]
+      q = "[\"\047`]"
+      subject = "(^|[^[:alnum:]_])(route|ROUTE)([^[:alnum:]_]|$)"
+      compared = "(^|[^[:alnum:]_-])(route|ROUTE)(:-[^}]*)?}?" q "?[[:space:]]*(!==?|===?|:|=)[[:space:]]*" q "?[a-z][a-z-]*"
+    }
+    /^[[:space:]]*(#|\/\/|\/\*|\*)/ { next }
+    { split("", seen); opened = 0 }
+    match($0, /(^|[^[:alnum:]_])case[[:space:]].*[[:space:]]in([[:space:]]|$)/) {
+      opened = 1
+      if (depth) depth++
+      else if (substr($0, RSTART, RLENGTH) ~ subject) { depth = 1; arm(substr($0, RSTART + RLENGTH)) }
+    }
+    depth == 1 && !opened { arm($0) }
+    {
+      s = $0
+      while (match(s, compared)) { m = substr(s, RSTART, RLENGTH); match(m, /[a-z][a-z-]*$/); emit(substr(m, RSTART)); s = substr(s, RSTART + RLENGTH) }
+      list($0)
+    }
+    depth && /(^|[^[:alnum:]_])esac([^[:alnum:]_]|$)/ { depth-- }
+  ' "$1"
+}
+
+# The registry's own names, `<name>\t<family>.<key>`, of the tree checked.
+self="$(cd "$(dirname "$0")" && pwd)"
+registered() {
+  [ -f names.json ] || return 0
+  jq -r -L "$self" --arg family "$1" 'include "names"; keyed_names($family) | "\(.name)\t\(.key)"' names.json
+}
+# The registered routes, space-separated, for route_literals' lists.
+route_names="$(registered routes | cut -f1 | tr '\n' ' ')"
+
+# Scripts and TypeScript sources, outside tests, spell no factory name: they
+# read it from the registry (scripts/names, scripts/names.jq, src/names.ts),
+# so a name changes in one place. Comment lines are prose and may name one.
+# Workflows must spell some (an `if:` gate can't call a script), so there
+# every literal of a name's shape must be a registered name: a misspelled gate
+# would never fire. Tests, docs, skills and names.json itself are exempt.
+while IFS=$'\t' read -r family shape noun; do
+  known="$(registered "$family")"
+  key_of() { awk -F'\t' -v n="$1" '$1 == n { print $2; exit }' <<< "$known"; }
+  while IFS= read -r f; do
+    case "$f" in src/*) helper=src/names.ts ;; *.jq) helper=scripts/names.jq ;; *) helper=scripts/names ;; esac
+    while IFS=$'\t' read -r line literal; do
+      key="$(key_of "$literal")"
+      if [ -n "$key" ]; then
+        name "$f:$line" "spells the $noun '$literal'; read it from the registry as $key ($helper)"
+      elif [ "$family" != routes ]; then
+        name "$f:$line" "spells the $noun '$literal', which isn't registered; add it to names.json and read it from there"
+      fi
+    done < <(literals "$f" "$shape" 1)
+  done < <({ find scripts -type f ! -path 'scripts/test/*'; find src -type f -name '*.ts' ! -name '*.test.ts' 2>/dev/null; } | sort)
+  while IFS= read -r f; do
+    while IFS=$'\t' read -r line literal; do
+      [ -n "$(key_of "$literal")" ] || name "$f:$line" "the $noun '$literal' isn't registered in names.json"
+    done < <(literals "$f" "$shape" 0)
+  done < <(find .github/workflows templates -type f \( -name '*.yml' -o -name '*.yaml' \) 2>/dev/null | sort)
+done <<< "$name_shapes"
 
 [ "$violations" -eq 0 ]

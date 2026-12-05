@@ -182,4 +182,144 @@ printf '#!/usr/bin/env bash\n. "$here/lib.sh"\ngh issue create --title t\nfinish
 expect_status "an allowlisted script and a test file may write" 0 "$check" "$tmp"
 rm "$tmp/scripts/opt-in" "$tmp/scripts/test/stub.test.sh"
 
+# Factory names: a branch prefix is spelled only in the registry (names.json).
+printf '{"branches": {"issue": "agent/issue-", "spec": "agent/spec-"}}\n' > "$tmp/names.json"
+writer scripts/task/branch 'branch="agent/issue-$1"'
+expect_output "a branch-prefix literal in a script is named, with the registry key to use" \
+  "scripts/task/branch:4: spells the branch prefix 'agent/issue-'; read it from the registry as branches.issue (scripts/names)" \
+  "$check" "$tmp"
+writer scripts/task/branch 'branch="$("$here/../names" branches.issue)$1"'
+expect_status "the same script reading the prefix through the helper passes" 0 "$check" "$tmp"
+writer scripts/task/branch '# Reads the <n> of an agent/issue-<n> branch.
+branch="$1"'
+expect_status "a comment naming a prefix passes" 0 "$check" "$tmp"
+writer scripts/task/branch 'branch="agent/fix-$1"'
+expect_output "an unregistered prefix in a script is named" \
+  "scripts/task/branch:4: spells the branch prefix 'agent/fix-', which isn't registered; add it to names.json and read it from there" \
+  "$check" "$tmp"
+rm "$tmp/scripts/task/branch"
+
+# put <path> <content>: a plain file under the fixture root.
+put() { mkdir -p "$(dirname "$tmp/$1")"; printf '%s\n' "$2" > "$tmp/$1"; }
+put src/task/pick.ts '// The spec'"'"'s branch, agent/spec-<n>.
+export const integrationBranch = (spec: number) => `agent/spec-${spec}`;'
+expect_output "a branch-prefix literal in a TypeScript source is named" \
+  "src/task/pick.ts:2: spells the branch prefix 'agent/spec-'; read it from the registry as branches.spec (src/names.ts)" \
+  "$check" "$tmp"
+rm "$tmp/src/task/pick.ts"
+
+put .github/workflows/review.yml "jobs:
+  review:
+    if: startsWith(github.event.pull_request.head.ref, 'agent/issue-') || startsWith(github.event.pull_request.head.ref, 'agent/spec-')"
+expect_status "registered prefixes in a workflow pass" 0 "$check" "$tmp"
+put .github/workflows/review.yml "jobs:
+  review:
+    if: startsWith(github.event.pull_request.head.ref, 'agent/isue-')"
+expect_output "an unregistered prefix in a workflow is named" \
+  ".github/workflows/review.yml:3: the branch prefix 'agent/isue-' isn't registered in names.json" \
+  "$check" "$tmp"
+rm "$tmp/.github/workflows/review.yml"
+
+script scripts/test/branch.test.sh '#!/usr/bin/env bash
+. "$here/lib.sh"
+expect_output "a branch" agent/issue-1 echo agent/issue-1
+finish'
+put src/task/pick.test.ts 'assert.equal(integrationBranch(4), "agent/spec-4");'
+expect_status "test files, and the registry itself, may spell a prefix" 0 "$check" "$tmp"
+rm "$tmp/scripts/test/branch.test.sh" "$tmp/src/task/pick.test.ts"
+
+# Routes are common words, so a route is a literal only in a route position:
+# a case arm on a route, or a comparison with one.
+printf '{"branches": {"issue": "agent/issue-"}, "routes": {"done": "done", "needsHuman": "needs-human"}}\n' > "$tmp/names.json"
+writer scripts/task/chain 'case "$route" in
+  done|needs-human) echo yes ;;
+esac'
+expect_output "a stray route list in a script is named, each route with its key" \
+  "$(printf '%s\n' \
+    "scripts/task/chain:5: spells the route 'done'; read it from the registry as routes.done (scripts/names)" \
+    "scripts/task/chain:5: spells the route 'needs-human'; read it from the registry as routes.needsHuman (scripts/names)")" \
+  "$check" "$tmp"
+writer scripts/task/chain 'grep -qxF -- "$route" <<< "$("$here/../names" routes)" && echo yes'
+expect_status "the same script reading the routes through the helper passes" 0 "$check" "$tmp"
+writer scripts/task/chain '# Chains after done or needs-human.
+case "$outcome" in
+  done|needs-human) echo "the run is done" ;;
+esac
+for f in *; do echo "$f"; done
+[ "$decision" = "needs-human" ] && echo done'
+expect_status "prose, and the same words off a route, pass" 0 "$check" "$tmp"
+writer scripts/task/chain 'for r in done needs-human; do echo "$r"; done'
+expect_output "a list of two routes as bare words is named, whatever its subject" \
+  "$(printf '%s\n' \
+    "scripts/task/chain:4: spells the route 'done'; read it from the registry as routes.done (scripts/names)" \
+    "scripts/task/chain:4: spells the route 'needs-human'; read it from the registry as routes.needsHuman (scripts/names)")" \
+  "$check" "$tmp"
+writer scripts/task/chain 'echo "the run is done, or needs-human"
+echo "done needs-human"
+while read -r r; do echo done; done
+[ "$decision" = "needs-human" ] && echo done'
+expect_status "prose in a string, and a route word with no other beside it, pass" 0 "$check" "$tmp"
+writer scripts/task/chain 'if [ "${ROUTE:-}" = "needs-human" ]; then echo yes; fi
+case "$route" in failed) exit 1 ;; esac'
+expect_output "a comparison with a route is named; a word the registry has no route for isn't" \
+  "scripts/task/chain:4: spells the route 'needs-human'; read it from the registry as routes.needsHuman (scripts/names)" \
+  "$check" "$tmp"
+rm "$tmp/scripts/task/chain"
+
+put src/task/route.ts 'if (broken) return { route: "failed" };
+return { route: "done", problems: [] };'
+expect_output "a route literal in a TypeScript source is named" \
+  "src/task/route.ts:2: spells the route 'done'; read it from the registry as routes.done (src/names.ts)" \
+  "$check" "$tmp"
+put src/task/route.ts 'export const ENDED = ["done", "needs-human"];'
+expect_output "a list of two quoted routes in a TypeScript source is named" \
+  "$(printf '%s\n' \
+    "src/task/route.ts:1: spells the route 'done'; read it from the registry as routes.done (src/names.ts)" \
+    "src/task/route.ts:1: spells the route 'needs-human'; read it from the registry as routes.needsHuman (src/names.ts)")" \
+  "$check" "$tmp"
+rm "$tmp/src/task/route.ts"
+
+put .github/workflows/implementer.yml "jobs:
+  implement:
+    steps:
+      - if: steps.outcome.outputs.route == 'done' || steps.outcome.outputs.route == 'needs-human'
+        run: if [ \"\$ROUTE\" = needs-human ]; then echo done; fi"
+expect_status "registered routes in a workflow pass" 0 "$check" "$tmp"
+put .github/workflows/implementer.yml "jobs:
+  implement:
+    steps:
+      - if: steps.outcome.outputs.route == 'needs-humans'"
+expect_output "an unregistered route in a workflow is named" \
+  ".github/workflows/implementer.yml:4: the route 'needs-humans' isn't registered in names.json" \
+  "$check" "$tmp"
+rm "$tmp/.github/workflows/implementer.yml"
+
+# Factory names: a label is spelled only in the registry, which holds an
+# object per label (with opt-in's description and colour).
+printf '%s\n' '{"branches": {"issue": "agent/issue-", "spec": "agent/spec-"},
+  "labels": {"ready": {"name": "agent:ready", "color": "0e8a16", "description": "Queued"}}}' > "$tmp/names.json"
+writer scripts/task/claim 'gh_remove="agent:ready"'
+expect_output "a label literal in a script is named, with the registry key to use" \
+  "scripts/task/claim:4: spells the label 'agent:ready'; read it from the registry as labels.ready (scripts/names)" \
+  "$check" "$tmp"
+writer scripts/task/claim 'gh_remove="$("$here/../names" labels.ready)"'
+expect_status "the same script reading the label through the helper passes" 0 "$check" "$tmp"
+rm "$tmp/scripts/task/claim"
+put src/task/plan.ts 'export const queue = "agent:ready";'
+expect_output "a label literal in a TypeScript source is named" \
+  "src/task/plan.ts:1: spells the label 'agent:ready'; read it from the registry as labels.ready (src/names.ts)" \
+  "$check" "$tmp"
+rm "$tmp/src/task/plan.ts"
+put .github/workflows/implementer.yml "jobs:
+  implement:
+    if: github.event.label.name == 'agent:ready'"
+expect_status "a registered label in a workflow passes" 0 "$check" "$tmp"
+put .github/workflows/implementer.yml "jobs:
+  implement:
+    if: github.event.label.name == 'agent:redy'"
+expect_output "a misspelled or unregistered label in a workflow is named" \
+  ".github/workflows/implementer.yml:3: the label 'agent:redy' isn't registered in names.json" \
+  "$check" "$tmp"
+rm "$tmp/.github/workflows/implementer.yml"
+
 finish

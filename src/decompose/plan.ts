@@ -10,6 +10,7 @@
 
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { labels } from "../names.ts";
 
 /** The tickets file, in the agent's output directory. */
 export const TICKETS_FILE = "tickets.json";
@@ -29,11 +30,11 @@ export const FILE_KEYS = ["tickets", "needsHuman"];
 export const TICKET_KEYS = ["title", "body", "blockedBy"];
 
 /** The claimed spec is in progress; a plan moves it to one of these. */
-export const CLAIMED_LABEL = "agent:in-progress";
-export const SPEC_LABEL = "agent:spec";
-export const NEEDS_HUMAN_LABEL = "agent:needs-human";
+export const CLAIMED_LABEL = labels.inProgress;
+export const SPEC_LABEL = labels.spec;
+export const NEEDS_HUMAN_LABEL = labels.needsHuman;
 /** Every filed sub-ticket's label, written last, once it is fully linked. */
-export const READY_LABEL = "agent:ready";
+export const READY_LABEL = labels.ready;
 
 export interface PlannedTicket {
   readonly title: string;
@@ -85,7 +86,7 @@ export function planFiling(text: string, spec: number): Plan {
         "",
         "---",
         "",
-        "Answer in the spec or a comment, then re-add `agent:spec` to slice it again.",
+        `Answer in the spec or a comment, then re-add \`${SPEC_LABEL}\` to slice it again.`,
         "",
       ].join("\n"),
       remove: CLAIMED_LABEL,
@@ -100,7 +101,7 @@ export function planFiling(text: string, spec: number): Plan {
     comment: [
       "## Decomposed",
       "",
-      `The factory sliced this spec into ${tickets.length} sub-tickets, filed as its sub-issues with their blocking edges, each \`agent:ready\`. Building starts with the first run:`,
+      `The factory sliced this spec into ${tickets.length} sub-tickets, filed as its sub-issues with their blocking edges, each \`${READY_LABEL}\`. Building starts with the first run:`,
       "",
       ...tickets.map((t, i) => `${i + 1}. ${named(t)}`),
       "",

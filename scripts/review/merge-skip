@@ -12,13 +12,17 @@
 # as "go on".
 set -euo pipefail
 verdict="$1" head_sha="$2" pr="$3" ticket="$4"
-jq -rn --arg verdict "$verdict" --arg head "$head_sha" --slurpfile pr "$pr" --slurpfile ticket "$ticket" '
+here="$(cd "$(dirname "$0")" && pwd)"
+jq -rn -L "$here/.." --arg verdict "$verdict" --arg head "$head_sha" --slurpfile pr "$pr" --slurpfile ticket "$ticket" '
+  include "names";
   $pr[0] as $pr | $ticket[0] as $ticket
   | if ($pr.state | type) != "string" or ($pr.head.sha | type) != "string"
       or ($pr.head.ref | type) != "string" or ($pr.base.ref | type) != "string"
       or ($ticket.state | type) != "string"
     then error("not a PR and a ticket") else . end
-  | ($pr.base.ref | capture("^agent/spec-(?<spec>[0-9]+)$").spec // null) as $spec
+  | name("branches.spec") as $spec_prefix
+  | ($pr.base.ref | if startswith($spec_prefix) and (ltrimstr($spec_prefix) | test("^[0-9]+$"))
+      then ltrimstr($spec_prefix) else null end) as $spec
   | if $verdict != "pass" then
       "Review verdict on PR #\($pr.number) is `\($verdict)`; nothing to merge."
     elif $pr.state != "open" then
@@ -27,7 +31,7 @@ jq -rn --arg verdict "$verdict" --arg head "$head_sha" --slurpfile pr "$pr" --sl
       "PR #\($pr.number) moved on from \($head); its new head gets its own review."
     elif $spec == null then
       "PR #\($pr.number) is into `\($pr.base.ref)`, not a spec'"'"'s integration branch; the owner merges it."
-    elif ($pr.head.ref | startswith("agent/issue-") | not)
+    elif ($pr.head.ref | startswith(name("branches.issue")) | not)
       or $pr.head.repo.full_name != $pr.base.repo.full_name then
       "PR #\($pr.number) is not an agent PR of this repo; the owner merges it."
     elif $ticket.state != "open" then

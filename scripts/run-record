@@ -44,6 +44,10 @@
 set -euo pipefail
 mode="${1:-}" task="${2:-}"
 here="$(cd "$(dirname "$0")" && pwd)"
+# label <key>: a ticket-state label, from the names registry.
+label() { "$here/names" "labels.$1"; }
+# route <key>: a route, from the names registry.
+route() { "$here/names" "routes.$1"; }
 case "$mode" in
   trace|summary) ;;
   *) echo "Unknown mode '$mode': trace or summary." >&2; exit 2 ;;
@@ -94,15 +98,15 @@ read_ending() {
   # Filed sub-tickets, or a spec handed back, stay so, whatever broke after.
   # scripts/decompose/route reads which from the filing's summary line.
   if [ "$task" = "decompose" ] && [ "${FILE_OUTCOME:-}" = "success" ]; then
-    case "$("$here/decompose/route" "$decomposed" 2> /dev/null)" in
-      done) end=filed; return ;;
-      needs-human) end=needs-human; return ;;
-    esac
+    local filing
+    filing="$("$here/decompose/route" "$decomposed" 2> /dev/null)" || true
+    if [ "$filing" = "$(route "done")" ]; then end=filed; return; fi
+    if [ "$filing" = "$(route needsHuman)" ]; then end=needs-human; return; fi
   fi
   if [ "${JOB_STATUS:-}" != "success" ]; then return; fi
   case "$task" in
     implementer)
-      case "${ROUTE:-}" in done|needs-human|checks-changed|merge-conflict) end="$ROUTE" ;; esac
+      if grep -qxF -- "${ROUTE:-}" <<< "$("$here/names" routes)"; then end="$ROUTE"; fi
       ;;
     review)
       local desc="$temp/run-record-description.txt" verdict
@@ -116,17 +120,21 @@ read_ending() {
 # The ending as the trace scores it: the outcome, then review's verdict.
 score() {
   case "$end" in
-    usage-limited|failed|needs-human) echo "$end" ;;
-    checks-changed|merge-conflict) echo "needs-human" ;;
-    done|filed|applied|handed-back) echo "done" ;;
+    usage-limited|failed) echo "$end" ;;
+    filed|applied|handed-back|"$(route "done")") echo "done" ;;
     pass|fail) echo "done $end" ;;
+    # The routes that hand back to a human.
+    "$(route needsHuman)"|"$(route checksChanged)"|"$(route mergeConflict)") echo "needs-human" ;;
+    # An ending scored nowhere above, such as a route registered since, is
+    # not taken as a success or a hand-back it may not be.
+    *) echo "failed" ;;
   esac
 }
 
 # The ending as the job summary's Outcome line reads.
 outcome_line() {
   case "$task:$end" in
-    implementer:usage-limited) echo "usage limit hit; \`${QUEUE_LABEL:-agent:ready}\` again for the next backstop" ;;
+    implementer:usage-limited) echo "usage limit hit; \`${QUEUE_LABEL:-$(label ready)}\` again for the next backstop" ;;
     implementer:done) echo "\`done\`" ;;
     implementer:needs-human) echo "\`needs-human\`" ;;
     implementer:checks-changed) echo "\`needs-human\`: the branch changes \`CLAUDE.md\`'s \`## Checks\` section" ;;
@@ -142,17 +150,17 @@ outcome_line() {
     architecture-scan:usage-limited) echo "usage limit hit; nothing filed, the next scheduled scan is the retry" ;;
     architecture-scan:filed) head -n1 "$filed" ;;
     architecture-scan:failed) echo "\`failed\` (job ${JOB_STATUS:-unknown}); nothing filed by this step" ;;
-    explore:usage-limited) echo "usage limit hit; nothing posted, report-failure puts each ticket still \`agent:in-progress\` back in \`agent:explore\`" ;;
+    explore:usage-limited) echo "usage limit hit; nothing posted, report-failure puts each ticket still \`$(label inProgress)\` back in \`$(label explore)\`" ;;
     explore:applied) head -n1 "$applied" ;;
     explore:handed-back) echo "nothing to explore; the architecture candidates were handed back" ;;
-    decompose:usage-limited) echo "usage limit hit; nothing filed, report-decompose-failure puts the spec back in \`agent:spec\`" ;;
+    decompose:usage-limited) echo "usage limit hit; nothing filed, report-decompose-failure puts the spec back in \`$(label spec)\`" ;;
     decompose:filed|decompose:needs-human) head -n1 "$decomposed" ;;
-    decompose:failed) echo "\`failed\` (job ${JOB_STATUS:-unknown}); report-decompose-failure moves the spec to \`agent:failed\`" ;;
+    decompose:failed) echo "\`failed\` (job ${JOB_STATUS:-unknown}); report-decompose-failure moves the spec to \`$(label failed)\`" ;;
     explore:failed)
       if no_batch; then
         echo "\`failed\` (job ${JOB_STATUS:-unknown}) handing back the architecture candidates; no batch was claimed"
       else
-        echo "\`failed\` (job ${JOB_STATUS:-unknown}); report-failure moves each ticket still \`agent:in-progress\` to \`agent:failed\`"
+        echo "\`failed\` (job ${JOB_STATUS:-unknown}); report-failure moves each ticket still \`$(label inProgress)\` to \`$(label failed)\`"
       fi
       ;;
   esac
@@ -226,7 +234,7 @@ implementer_lines() {
     echo "- **Rework:** round $ROUND, after a failed automated review"
   fi
   echo "- **Runs today:** $runs of ${DAILY_CAP:-unknown}, this one included"
-  echo "- **Chained:** ${CHAINED:-no: the run did not end in \`done\` or \`needs-human\`, or broke after}"
+  echo "- **Chained:** ${CHAINED:-no: the agent did not end the run on purpose, in \`done\` or a hand-back to a human, or broke after}"
 }
 
 review_lines() {
