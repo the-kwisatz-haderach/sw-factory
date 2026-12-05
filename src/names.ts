@@ -27,3 +27,14 @@ export interface Routes {
 }
 
 export const routes: Routes = registry.routes;
+
+/** A ticket-state label's key, as in `ready` or `needsHuman`. */
+export type LabelKey = keyof typeof registry.labels;
+
+/**
+ * The ticket-state labels (docs/factory-design.md §5), each key's name, as in
+ * `labels.ready`. Which one a run sets stays a decision in its code.
+ */
+export const labels = Object.fromEntries(
+  Object.entries(registry.labels).map(([key, label]) => [key, label.name]),
+) as Readonly<Record<LabelKey, string>>;

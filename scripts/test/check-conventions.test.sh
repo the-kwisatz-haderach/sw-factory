@@ -277,4 +277,32 @@ expect_output "an unregistered route in a workflow is named" \
   "$check" "$tmp"
 rm "$tmp/.github/workflows/implementer.yml"
 
+# Factory names: a label is spelled only in the registry, which holds an
+# object per label (with opt-in's description and colour).
+printf '%s\n' '{"branches": {"issue": "agent/issue-", "spec": "agent/spec-"},
+  "labels": {"ready": {"name": "agent:ready", "color": "0e8a16", "description": "Queued"}}}' > "$tmp/names.json"
+writer scripts/task/claim 'gh_remove="agent:ready"'
+expect_output "a label literal in a script is named, with the registry key to use" \
+  "scripts/task/claim:4: spells the label 'agent:ready'; read it from the registry as labels.ready (scripts/names)" \
+  "$check" "$tmp"
+writer scripts/task/claim 'gh_remove="$("$here/../names" labels.ready)"'
+expect_status "the same script reading the label through the helper passes" 0 "$check" "$tmp"
+rm "$tmp/scripts/task/claim"
+put src/task/plan.ts 'export const queue = "agent:ready";'
+expect_output "a label literal in a TypeScript source is named" \
+  "src/task/plan.ts:1: spells the label 'agent:ready'; read it from the registry as labels.ready (src/names.ts)" \
+  "$check" "$tmp"
+rm "$tmp/src/task/plan.ts"
+put .github/workflows/implementer.yml "jobs:
+  implement:
+    if: github.event.label.name == 'agent:ready'"
+expect_status "a registered label in a workflow passes" 0 "$check" "$tmp"
+put .github/workflows/implementer.yml "jobs:
+  implement:
+    if: github.event.label.name == 'agent:redy'"
+expect_output "a misspelled or unregistered label in a workflow is named" \
+  ".github/workflows/implementer.yml:3: the label 'agent:redy' isn't registered in names.json" \
+  "$check" "$tmp"
+rm "$tmp/.github/workflows/implementer.yml"
+
 finish

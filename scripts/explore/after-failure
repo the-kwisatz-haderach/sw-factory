@@ -18,26 +18,30 @@ limited="${2:?usage: after-failure <claimed.json> <usage-limited> <run-url>}"
 run_url="${3:?usage: after-failure <claimed.json> <usage-limited> <run-url>}"
 case "$limited" in true | false) ;; *) echo "usage-limited is '$limited', not true or false." >&2; exit 1 ;; esac
 
-jq -ce --argjson limited "$limited" --arg url "$run_url" '
-  if type == "array"
+here="$(cd "$(dirname "$0")" && pwd)"
+
+jq -ce -L "$here/.." --argjson limited "$limited" --arg url "$run_url" '
+  include "names";
+  name("labels.inProgress") as $claimed | name("labels.explore") as $explore
+  |   if type == "array"
     and all(.[]; type == "object" and (.number | type) == "number"
       and (.state | type) == "string" and (.labels | type) == "array")
   then . else error("not a list of tickets") end
   | (if $limited then {
-      add: "agent:explore",
+      add: $explore,
       comment: "Usage limit hit; put back in Exploring for the next explore run.\n\nRun: \($url)"
     } else {
-      add: "agent:failed",
-      comment: "The explore run broke before it finished (a failed step, a timeout, a cancel, an expired token or a findings file it refused). See the run for what went wrong, then re-add `agent:explore` to retry.\n\nRun: \($url)"
+      add: name("labels.failed"),
+      comment: "The explore run broke before it finished (a failed step, a timeout, a cancel, an expired token or a findings file it refused). See the run for what went wrong, then re-add `\($explore)` to retry.\n\nRun: \($url)"
     } end) as $move
   | map(. + {names: [.labels[].name]})
   | {
-      writes: map(select(.state == "OPEN" and (.names | index("agent:in-progress")))
-        | {ticket: .number, comment: $move.comment, remove: "agent:in-progress", add: $move.add}),
+      writes: map(select(.state == "OPEN" and (.names | index($claimed)))
+        | {ticket: .number, comment: $move.comment, remove: $claimed, add: $move.add}),
       left: map(
         if .state != "OPEN" then "Ticket #\(.number) is \(.state); left as it is."
-        elif (.names | index("agent:in-progress")) then empty
-        else "Ticket #\(.number) is not `agent:in-progress` (\(.names | join(","))); left as it is." end)
+        elif (.names | index($claimed)) then empty
+        else "Ticket #\(.number) is not `\($claimed)` (\(.names | join(","))); left as it is." end)
     }
 ' "$claimed" 2> /dev/null \
   || { echo "$claimed is not a list of claimed tickets." >&2; exit 1; }

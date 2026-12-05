@@ -19,34 +19,38 @@
 set -euo pipefail
 usage="usage: to-apply <planned-writes.json> <batch> [<candidates>]"
 planned="${1:?$usage}" batch="${2:?$usage}" candidates="${3:-[]}"
+here="$(cd "$(dirname "$0")" && pwd)"
 
-jq -ce --argjson batch "$batch" --argjson candidates "$candidates" '
+jq -ce -L "$here/.." --argjson batch "$batch" --argjson candidates "$candidates" '
+  include "names";
   def tickets: type == "array" and all(.[]; type == "number");
   def in($list): . as $t | $list | index($t) != null;
   def plural($n; $word): "\($n) \($word)\(if $n == 1 then "" else "s" end)";
-  if ($batch | tickets) and ($candidates | tickets)
+  name("labels.inProgress") as $claimed | name("labels.explore") as $explore
+  | name("labels.ready") as $ready | name("labels.needsHuman") as $needs_human
+  | if ($batch | tickets) and ($candidates | tickets)
     and ([$batch[] | in($candidates)] | any | not)
     and type == "array"
     and all(.[]; type == "object"
       and (keys == ["add", "comment", "remove", "ticket"])
       and (.comment | type == "string" and . != "")
       and ((.ticket | in($batch))
-          and .remove == "agent:in-progress"
-          and (.add == "agent:ready" or .add == "agent:needs-human")
+          and .remove == $claimed
+          and (.add == $ready or .add == $needs_human)
         or (.ticket | in($candidates))
-          and .remove == "agent:explore"
-          and .add == "agent:needs-human"))
+          and .remove == $explore
+          and .add == $needs_human))
     and (map(.ticket) | length == (unique | length))
   then
-    map(select(.remove == "agent:in-progress")) as $findings
-    | map(select(.remove == "agent:explore")) as $backs
+    map(select(.remove == $claimed)) as $findings
+    | map(select(.remove == $explore)) as $backs
     | {
       writes: map({ticket, comment, remove, add}),
       summary: ([
         if ($findings | length) > 0 or ($backs | length) == 0 then
           "Posted \(plural($findings | length; "finding")): "
-          + "\($findings | map(select(.add == "agent:ready")) | length) to Ready, "
-          + "\($findings | map(select(.add == "agent:needs-human")) | length) to Needs human."
+          + "\($findings | map(select(.add == $ready)) | length) to Ready, "
+          + "\($findings | map(select(.add == $needs_human)) | length) to Needs human."
         else empty end,
         if ($backs | length) > 0 then
           "Handed back \(plural($backs | length; "architecture candidate")) to Needs human."

@@ -4,6 +4,8 @@
 // unexpected is an error that fails the run, never a partly filed scan.
 // Filing is the workflow's, with GITHUB_TOKEN.
 
+import { labels } from "../names.ts";
+
 /** The candidates file, in the agent's output directory. */
 export const CANDIDATES_FILE = "candidates.json";
 
@@ -34,7 +36,7 @@ interface Candidate {
  */
 export const CANDIDATE_LABEL = "architecture-candidate";
 
-const LABELS = [CANDIDATE_LABEL, "agent:needs-human"];
+const LABELS = [CANDIDATE_LABEL, labels.needsHuman];
 /** At most this many are filed per scan, so the owner is never flooded. */
 const MAX_ISSUES = 2;
 /** GitHub's limit on an issue title. */

@@ -18,6 +18,10 @@ def family_entries($family):
 # family($family): every name in a family, in the registry's order.
 def family($family): [$registry::registry[0] | family_entries($family) | .name];
 
+# entries($family): every entry of a family as the registry holds it, in its
+# order: a name, or an object with a `name`.
+def entries($family): [$registry::registry[0][$family][]];
+
 # name($key): the name at `<family>.<key>`; an error if there's none.
 def name($key):
   ($key | split(".")) as [$family, $entry]

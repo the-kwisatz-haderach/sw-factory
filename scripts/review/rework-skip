@@ -8,8 +8,11 @@
 # what it should be, so an API error never reads as a reason to skip.
 set -euo pipefail
 head_sha="$1" pr="$2" ticket="$3"
-jq -rn --arg head "$head_sha" --slurpfile pr "$pr" --slurpfile ticket "$ticket" '
-  $pr[0] as $pr | $ticket[0] as $ticket
+here="$(cd "$(dirname "$0")" && pwd)"
+jq -rn -L "$here/.." --arg head "$head_sha" --slurpfile pr "$pr" --slurpfile ticket "$ticket" '
+  include "names";
+  name("labels.inReview") as $in_review
+  | $pr[0] as $pr | $ticket[0] as $ticket
   | if ($pr.state | type) != "string" or ($pr.head.sha | type) != "string"
       or ($ticket.labels | type) != "array"
     then error("not a PR and a ticket") else . end
@@ -18,6 +21,6 @@ jq -rn --arg head "$head_sha" --slurpfile pr "$pr" --slurpfile ticket "$ticket" 
       "PR #\($pr.number) is \($pr.state); rework leaves its ticket alone."
     elif $pr.head.sha != $head then
       "PR #\($pr.number) moved on from \($head); its new head gets its own review."
-    elif ($labels | any(. == "agent:in-review") | not) then
-      "Ticket #\($ticket.number) is not `agent:in-review` (\($labels | join(","))); left as it is."
+    elif ($labels | any(. == $in_review) | not) then
+      "Ticket #\($ticket.number) is not `\($in_review)` (\($labels | join(","))); left as it is."
     else empty end' 2>/dev/null || exit 1

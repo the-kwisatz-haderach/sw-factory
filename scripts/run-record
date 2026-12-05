@@ -44,6 +44,8 @@
 set -euo pipefail
 mode="${1:-}" task="${2:-}"
 here="$(cd "$(dirname "$0")" && pwd)"
+# label <key>: a ticket-state label, from the names registry.
+label() { "$here/names" "labels.$1"; }
 case "$mode" in
   trace|summary) ;;
   *) echo "Unknown mode '$mode': trace or summary." >&2; exit 2 ;;
@@ -128,7 +130,7 @@ score() {
 # The ending as the job summary's Outcome line reads.
 outcome_line() {
   case "$task:$end" in
-    implementer:usage-limited) echo "usage limit hit; \`${QUEUE_LABEL:-agent:ready}\` again for the next backstop" ;;
+    implementer:usage-limited) echo "usage limit hit; \`${QUEUE_LABEL:-$(label ready)}\` again for the next backstop" ;;
     implementer:done) echo "\`done\`" ;;
     implementer:needs-human) echo "\`needs-human\`" ;;
     implementer:checks-changed) echo "\`needs-human\`: the branch changes \`CLAUDE.md\`'s \`## Checks\` section" ;;
@@ -144,17 +146,17 @@ outcome_line() {
     architecture-scan:usage-limited) echo "usage limit hit; nothing filed, the next scheduled scan is the retry" ;;
     architecture-scan:filed) head -n1 "$filed" ;;
     architecture-scan:failed) echo "\`failed\` (job ${JOB_STATUS:-unknown}); nothing filed by this step" ;;
-    explore:usage-limited) echo "usage limit hit; nothing posted, report-failure puts each ticket still \`agent:in-progress\` back in \`agent:explore\`" ;;
+    explore:usage-limited) echo "usage limit hit; nothing posted, report-failure puts each ticket still \`$(label inProgress)\` back in \`$(label explore)\`" ;;
     explore:applied) head -n1 "$applied" ;;
     explore:handed-back) echo "nothing to explore; the architecture candidates were handed back" ;;
-    decompose:usage-limited) echo "usage limit hit; nothing filed, report-decompose-failure puts the spec back in \`agent:spec\`" ;;
+    decompose:usage-limited) echo "usage limit hit; nothing filed, report-decompose-failure puts the spec back in \`$(label spec)\`" ;;
     decompose:filed|decompose:needs-human) head -n1 "$decomposed" ;;
-    decompose:failed) echo "\`failed\` (job ${JOB_STATUS:-unknown}); report-decompose-failure moves the spec to \`agent:failed\`" ;;
+    decompose:failed) echo "\`failed\` (job ${JOB_STATUS:-unknown}); report-decompose-failure moves the spec to \`$(label failed)\`" ;;
     explore:failed)
       if no_batch; then
         echo "\`failed\` (job ${JOB_STATUS:-unknown}) handing back the architecture candidates; no batch was claimed"
       else
-        echo "\`failed\` (job ${JOB_STATUS:-unknown}); report-failure moves each ticket still \`agent:in-progress\` to \`agent:failed\`"
+        echo "\`failed\` (job ${JOB_STATUS:-unknown}); report-failure moves each ticket still \`$(label inProgress)\` to \`$(label failed)\`"
       fi
       ;;
   esac

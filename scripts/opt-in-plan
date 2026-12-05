@@ -34,7 +34,9 @@
 # exception is a secret in the environment, which is set on every run, since
 # a secret's value can't be read back to compare.
 set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
 program="$(cat <<'JQ'
+  include "names";
   def stop($r): {kind: "stop", reason: $r};
   def ok($r): {kind: "ok", reason: $r};
 
@@ -77,22 +79,15 @@ program="$(cat <<'JQ'
       if .mode == "check" then empty else wait("Merge the \"Opt in to the factory\" PR, then run again.") end
     end;
 
-  # The colours and descriptions are the factory's, the same in every repo.
-  def factory_labels: [
-    {name: "agent:ready", color: "0e8a16", description: "Queued for the implementer"},
-    {name: "agent:in-progress", color: "fbca04", description: "An implementer run has claimed this ticket"},
-    {name: "agent:in-review", color: "1d76db", description: "PR open; waiting on automated review or the owner"},
-    {name: "agent:needs-human", color: "d93f0b", description: "Handed back: change the ticket, then re-add agent:ready"},
-    {name: "agent:failed", color: "b60205", description: "The run broke; re-add agent:ready to retry"},
-    {name: "agent:explore", color: "5319e7", description: "Queued for explore: does it have merit, and is it an easy call?"},
-    {name: "agent:spec", color: "006b75", description: "A spec being built whole: decomposed, built on its integration branch, one PR"}
-  ];
+  # Every label in the names registry, with the colour and description it
+  # holds there: the factory's, the same in every repo.
+  def factory_labels: [entries("labels")[] | {name, color, description}];
 
   def labels:
     (.labels | map({key: (.name | ascii_downcase), value: {color: (.color | ascii_downcase), description}})
       | from_entries) as $have
     | [factory_labels[] | select($have[.name] != {color, description})] as $todo
-    | if $todo == [] then ok("The seven agent: labels are in place.")
+    | if $todo == [] then ok("The factory's agent: labels are in place.")
       else $todo[] | do("label"; "The \(.name) label is missing or differs from the factory's.") + .
       end;
 
@@ -165,4 +160,4 @@ program="$(cat <<'JQ'
   end
 JQ
 )"
-jq -c "$program"
+jq -c -L "$here" "$program"

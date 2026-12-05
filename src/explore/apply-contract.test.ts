@@ -15,7 +15,6 @@ import { EXPLORE_LABEL } from "./prepare.ts";
 const root = resolve(import.meta.dirname, "../..");
 const read = (path: string) => readFileSync(resolve(root, path), "utf8");
 const skill = read("skills/explore/SKILL.md");
-const toApply = read("scripts/explore/to-apply");
 const workflow = read(".github/workflows/explore.yml");
 
 test("the writes check applies the entrypoint's plan as it is", async (t) => {
@@ -58,12 +57,10 @@ test("the workflow hands candidates back through the writes check, before the ba
   assert.ok(handBack < workflow.indexOf("- name: Explore\n"));
 });
 
-test("the plan's labels are the ones the trigger, the claim and the writes check use", () => {
+test("the plan's labels are the ones the trigger and the claim use", () => {
   assert.deepEqual([EXPLORE_LABEL, CLAIMED_LABEL, READY_LABEL, NEEDS_HUMAN_LABEL], [
     "agent:explore", "agent:in-progress", "agent:ready", "agent:needs-human",
   ]);
-  assert.ok(toApply.includes(`.remove == "${CLAIMED_LABEL}"`));
-  assert.ok(toApply.includes(`(.add == "${READY_LABEL}" or .add == "${NEEDS_HUMAN_LABEL}")`));
   assert.ok(workflow.includes(`github.event.label.name == '${EXPLORE_LABEL}'`));
   assert.ok(workflow.includes(`gh issue edit "$ticket" --remove-label ${EXPLORE_LABEL} --add-label ${CLAIMED_LABEL}`));
 });
