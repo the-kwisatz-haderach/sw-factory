@@ -121,7 +121,11 @@ export function pick(snapshot: Snapshot): Pick {
   if (first === undefined) return { action: "nothing", ready: writes };
   // A Ready spec is one review sent back for rework: it continues its PR on
   // its integration branch, never as a plain ticket from the default branch.
-  if (first.parentUrl === null && first.subIssuesAllClosed) return finish(first.number, READY_LABEL);
+  // Its own PR from that branch tells it from a plain ticket that happens to
+  // have closed sub-issues, which is built as any other.
+  if (first.parentUrl === null && first.subIssuesAllClosed && prBranches.has(integrationBranch(first.number))) {
+    return finish(first.number, READY_LABEL);
+  }
   const spec = specOf(first) ?? null;
   const branch = spec === null ? snapshot.defaultBranch : integrationBranch(spec);
   return { action: "build", ticket: first.number, spec, base: branch, prTarget: branch, ready: writes };
