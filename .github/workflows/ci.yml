@@ -28,6 +28,9 @@ jobs:
       # For src/agent-session.test.ts's live test of what the bwrap sandbox
       # shows the agent; with CI=true a missing bwrap fails it.
       - run: scripts/setup-bwrap
+      # And for its live test that no container the agent starts on the
+      # sandbox's Docker daemon reaches the runner (ADR 0003).
+      - run: scripts/setup-docker
       # shellcheck is on the runner image; actionlint runs from its Docker
       # image. CI=true makes a missing linter fail rather than be skipped.
       - run: scripts/check

@@ -363,6 +363,15 @@ jobs:
         if: env.TICKET != '' && hashFiles('.github/actions/factory-setup/action.yml', '.github/actions/factory-setup/action.yaml') != ''
         uses: ./.github/actions/factory-setup
 
+      # A target whose `## Checks` need Docker (Testcontainers, say) sets the
+      # repo variable FACTORY_DOCKER to true (docs/opt-in.md). The daemon is
+      # rootless and runs as a user with no sudo, so no container the agent
+      # starts can reach the runner's credentials (ADR 0003). After
+      # factory-setup, so a target's setup can't come to depend on it.
+      - name: Start the sandbox's Docker daemon
+        if: env.TICKET != '' && vars.FACTORY_DOCKER == 'true'
+        run: '"$FACTORY/scripts/setup-docker"'
+
       # The entrypoint (src/implementer/main.ts) makes the ticket's branch (or
       # stays on the PR's), sets BASE_SHA, writes the run directory and the
       # claude[bot] commit identity, then runs the agent session in bwrap. A
@@ -371,7 +380,7 @@ jobs:
       # $RUNNER_TEMP/merge-conflicts.txt and runs no session. The session: the
       # model token its only variable, the plugin and the run directory
       # read-only, the git dir's config and hooks read-only (Sandcastle's own
-      # guard), Opus, the tools listed in src/implementer/session.ts and
+      # guard), DOCKER_HOST and the daemon's socket if the step above ran, Opus, the tools listed in src/implementer/session.ts and
       # nothing else. It aborts the session 39 min after it started, prep
       # included, so the transcript is still written; this step's timeout only
       # backs that up. The agent's writes are its commits and the two files in
@@ -415,6 +424,13 @@ jobs:
             echo "::error::The agent hit the subscription's usage limit (rate_limit); the ticket is re-queued."
             exit 1
           fi
+
+      # Before any step that mints a token: no container the agent started
+      # outlives the session into the steps that hold credentials (ADR 0003).
+      # After the two checks above, which read the transcript first.
+      - name: Stop the sandbox's Docker daemon
+        if: always() && env.TICKET != '' && vars.FACTORY_DOCKER == 'true'
+        run: '"$FACTORY/scripts/setup-docker" stop'
 
       # Deterministic from here on: the agent never pushes or touches labels.
       # Sets `route` (src/implementer/route.ts): the agent's `done` or

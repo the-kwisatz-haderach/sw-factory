@@ -4,7 +4,8 @@
 //
 // The agent runs `claude` in print mode inside `bwrap()` on the runner, or
 // `seatbelt()` for a dry run on macOS. Either way it sees one environment
-// variable, the model token. Under bwrap it also sees none of the host's
+// variable, the model token, plus DOCKER_HOST when the target opted in to a
+// Docker daemon (ADR 0003). Under bwrap it also sees none of the host's
 // processes (its own PID namespace), so on the runner it can't reach the job's
 // GitHub or OIDC credentials (§13 item 18); Seatbelt can't hide host
 // processes, which a dry run on the owner's machine accepts. It writes the checkout, which is the worktree
@@ -51,6 +52,12 @@ export interface AgentSessionOptions {
   readonly transcriptPath: string;
   /** Sandcastle's own progress log. */
   readonly logPath: string;
+  /**
+   * The socket of the rootless Docker daemon scripts/setup-docker started, if
+   * the target opted in (ADR 0003): mounted into the sandbox at its own path,
+   * and named by DOCKER_HOST.
+   */
+  readonly dockerSocket?: string;
 }
 
 /**
@@ -92,6 +99,7 @@ export async function probeSandbox(p: {
   readonly repoDir: string;
   readonly command: string;
   readonly env: Record<string, string>;
+  readonly dockerSocket?: string;
 }): Promise<{ stdout: string; exitCode: number }> {
   const dir = await mkdtemp(join(tmpdir(), "probe-"));
   try {
@@ -111,6 +119,7 @@ type ChildJob =
       readonly repoDir: string;
       readonly command: string;
       readonly env: Record<string, string>;
+      readonly dockerSocket?: string;
       readonly resultPath: string;
     };
 
@@ -158,12 +167,14 @@ async function childMain(): Promise<void> {
   }
 }
 
-function sandboxOf(
-  kind: SandboxKind,
-  env: Record<string, string>,
-  mounts: { hostPath: string; sandboxPath: string; readonly: boolean }[],
-): SandboxProvider {
-  return kind === "bwrap" ? bwrap({ env, mounts }) : seatbelt({ env, mounts });
+type Mount = { hostPath: string; sandboxPath: string; readonly: boolean };
+
+/** The sandbox, with `env` as its variables plus DOCKER_HOST when it gets the Docker socket. */
+function sandboxOf(kind: SandboxKind, env: Record<string, string>, mounts: Mount[], dockerSocket?: string): SandboxProvider {
+  const docker = dockerSocket === undefined ? undefined : { hostPath: dockerSocket, sandboxPath: dockerSocket, readonly: false };
+  const all = docker === undefined ? mounts : [...mounts, docker];
+  const vars = dockerSocket === undefined ? env : { ...env, DOCKER_HOST: `unix://${dockerSocket}` };
+  return kind === "bwrap" ? bwrap({ env: vars, mounts: all }) : seatbelt({ env: vars, mounts: all });
 }
 
 async function runHere(o: AgentSessionOptions): Promise<void> {
@@ -171,7 +182,7 @@ async function runHere(o: AgentSessionOptions): Promise<void> {
     ...o.readOnlyPaths.map((path) => ({ hostPath: path, sandboxPath: path, readonly: true })),
     ...(o.writablePaths ?? []).map((path) => ({ hostPath: path, sandboxPath: path, readonly: false })),
   ];
-  const sandbox = sandboxOf(o.sandbox, { CLAUDE_CODE_OAUTH_TOKEN: o.token }, mounts);
+  const sandbox = sandboxOf(o.sandbox, { CLAUDE_CODE_OAUTH_TOKEN: o.token }, mounts, o.dockerSocket);
 
   const lines: StreamLine[] = [];
   const abort = new AbortController();
@@ -213,7 +224,7 @@ async function probeHere(p: Extract<ChildJob, { kind: "probe" }>): Promise<void>
   const sandbox = await createSandbox({
     branch: `probe-${process.pid}-${Date.now()}`,
     cwd: p.repoDir,
-    sandbox: sandboxOf(p.sandbox, p.env, []),
+    sandbox: sandboxOf(p.sandbox, p.env, [], p.dockerSocket),
   });
   try {
     const { stdout, exitCode } = await sandbox.exec(p.command);
