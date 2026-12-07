@@ -2,10 +2,8 @@
 # Usage: setup-sandbox <factory-dir>
 # Installs what an agent session's sandbox needs on a GitHub-hosted runner
 # (ADR 0001), outside the agent: the entrypoint's packages (pinned in the
-# factory's package-lock.json), the Claude Code CLI it runs, and Bubblewrap.
-# Ubuntu 24.04 blocks unprivileged user namespaces with AppArmor, so bwrap
-# gets a profile that allows them; Sandcastle refuses to run unsandboxed
-# rather than fall back. Needs Node 24 on PATH, and sudo.
+# factory's package-lock.json), the Claude Code CLI it runs, and Bubblewrap
+# (setup-bwrap). Needs Node 24 on PATH, and sudo.
 set -euo pipefail
 factory="$1"
 # The CLI is a native binary, so a target's own Node can't break it.
@@ -13,7 +11,4 @@ claude_code_version=2.1.334
 
 npm ci --prefix "$factory" --no-audit --no-fund
 npm install --global --no-audit --no-fund "@anthropic-ai/claude-code@$claude_code_version"
-sudo apt-get install -y -q bubblewrap > /dev/null
-printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap %s flags=(unconfined) {\n  userns,\n}\n' "$(command -v bwrap)" \
-  | sudo tee /etc/apparmor.d/bwrap > /dev/null
-sudo apparmor_parser -r /etc/apparmor.d/bwrap
+"$(dirname "$0")/setup-bwrap"

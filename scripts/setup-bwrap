@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Usage: setup-bwrap
+# Installs Bubblewrap on a GitHub-hosted runner, for the agent session's
+# sandbox (ADR 0001) and for CI's live test of it. Ubuntu blocks unprivileged
+# user namespaces with AppArmor, so bwrap gets a profile that allows them;
+# Sandcastle refuses to run unsandboxed rather than fall back. Needs sudo.
+set -euo pipefail
+
+sudo apt-get install -y -q bubblewrap > /dev/null
+printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap %s flags=(unconfined) {\n  userns,\n}\n' "$(command -v bwrap)" \
+  | sudo tee /etc/apparmor.d/bwrap > /dev/null
+sudo apparmor_parser -r /etc/apparmor.d/bwrap

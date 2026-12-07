@@ -25,6 +25,9 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --no-audit --no-fund
+      # For src/agent-session.test.ts's live test of what the bwrap sandbox
+      # shows the agent; with CI=true a missing bwrap fails it.
+      - run: scripts/setup-bwrap
       # shellcheck is on the runner image; actionlint runs from its Docker
       # image. CI=true makes a missing linter fail rather than be skipped.
       - run: scripts/check
