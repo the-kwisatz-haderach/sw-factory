@@ -13,7 +13,7 @@ Read during review. The mechanical rules (shebangs, usage headers, strict mode, 
 
 - **Act in the entrypoint; keep what the orchestrator alone sees in YAML.** A task with a `main.ts` under its source directory (ADR 0001) runs its in-run logic there: preparing the agent's inputs and running the session. Triggers, the gate, concurrency, the daily cap, job timeouts, `report-failure` and the writes with elevated permissions stay in the workflow (ADR 0001).
 - **Sandcastle lives in `src/agent-session.ts` and nowhere else**, pinned to an exact version. Any other module that needs the agent session calls that module.
-- **The sandbox gets the model token and nothing else.** No GitHub token, no OIDC variable and no Langfuse key is passed into the sandbox's environment. A path the agent must not write is mounted read-only rather than ruled out by a prompt or a tool list.
+- **The sandbox gets the model token and nothing else** but `DOCKER_HOST`, a path, when the target opted in to Docker (ADR 0003). No GitHub token, no OIDC variable and no Langfuse key is passed into the sandbox's environment. A path the agent must not write is mounted read-only rather than ruled out by a prompt or a tool list.
 - **Tests:** `node:test`, next to the module (`<name>.test.ts`), at the module's interface, with literal expected values, as for scripts. A module that only adapts a library (`agent-session.ts`) is proved by a live run and recorded in `docs/factory-design.md` §13, not mocked.
 - **A local run is a dry run.** `--dry-run` may read GitHub under the owner's login but never writes to it.
 

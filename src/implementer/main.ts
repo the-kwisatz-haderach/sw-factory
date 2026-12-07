@@ -80,6 +80,8 @@ interface ImplementerRun {
   /** Where the transcript and Sandcastle's log go. */
   readonly scratchDir: string;
   readonly token: string;
+  /** The sandbox's Docker socket, when the target opted in (ADR 0003). */
+  readonly dockerSocket: string | undefined;
   /** Told where the run started before the agent starts, so a failed session still records it. */
   readonly onBase: (baseSha: string) => Promise<void>;
 }
@@ -107,6 +109,7 @@ async function runImplementer(r: ImplementerRun): Promise<readonly string[]> {
     repoDir: r.repoDir,
     ...implementerSession(target, { repoDir: r.repoDir, factoryDir: FACTORY_DIR }),
     token: r.token,
+    ...(r.dockerSocket === undefined ? {} : { dockerSocket: r.dockerSocket }),
     abortAfterMs: Math.max(startedAt + BUDGET_MS - Date.now(), 1),
     transcriptPath: join(r.scratchDir, TRANSCRIPT_FILE),
     logPath: join(r.scratchDir, "sandcastle.log"),
@@ -153,6 +156,8 @@ async function inActions(): Promise<void> {
     finish: finishing() ? { defaultRef: `origin/${required("DEFAULT_BRANCH")}` } : undefined,
     scratchDir: runnerTemp,
     token: required("CLAUDE_CODE_OAUTH_TOKEN"),
+    // Set by scripts/setup-docker, which runs only when the target opted in.
+    dockerSocket: process.env["SANDBOX_DOCKER_SOCKET"] || undefined,
     onBase: async (baseSha) => appendFile(required("GITHUB_ENV"), `BASE_SHA=${baseSha}\n`),
   });
   if (conflicts.length > 0) {
@@ -273,6 +278,9 @@ async function dryRun(clone: string, chosen: number | undefined): Promise<void> 
       finish: finish === undefined ? undefined : { defaultRef: defaultTip },
       scratchDir,
       token,
+      // A dry run gets no Docker, opted in or not (ADR 0003): the owner's own
+      // daemon would reach the owner's machine.
+      dockerSocket: undefined,
       onBase: async (baseSha) => {
         base = baseSha;
       },

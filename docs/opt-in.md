@@ -13,6 +13,7 @@ The factory never scaffolds any of these files. It reads them if they're there.
 | **Should** | `GLOSSARY.md` | The domain vocabulary. The implementer may add entries for concepts it introduces. |
 | **Should** | `docs/adr/` | Decisions the implementer must respect. It records an ADR only when the decision is already in the ticket thread. |
 | May | `.github/actions/factory-setup` | A composite action that installs the toolchain and dependencies before the agent runs. The agent works in a sandbox that sees the toolchain only through `PATH`, with a home of its own: install outside `~` (or into a `PATH` dir) and put it on `PATH`. Variables the action sets (`JAVA_HOME`, `GOPATH`, …) don't reach the agent. |
+| May | The repository variable `FACTORY_DOCKER=true` | For `## Checks` that need Docker (Testcontainers, say): `gh variable set FACTORY_DOCKER --body true`. The implementer's agent then gets a Docker daemon of its own (`DOCKER_HOST`), rootless and unprivileged, so nothing it starts reaches the runner's credentials ([ADR 0003](adr/0003-docker-through-an-unprivileged-daemon.md)). Containers' mapped ports are on `localhost`. A dry run gets no Docker. |
 | May | A Claude Code `Stop` hook in `.claude/settings.json` | Enforces the checks inside a run. |
 | May | `docs/agents/triage-labels.md` | If it exists, the opt-in PR replaces it with the factory's mapping of the triage roles to `agent:` labels (`templates/triage-labels.md`). |
 

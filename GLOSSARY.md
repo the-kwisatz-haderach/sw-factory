@@ -69,7 +69,7 @@ A general-purpose skill the factory ships to every run, used at fixed points of 
 _Avoid_: base skill, shared skill, global skill
 
 **Sandbox**:
-The isolated environment, inside the runner, where the agent works during a run. It holds only the credentials it is explicitly given, never the runner's own, so the agent can't write to the git host or the ticket tracker.
+The isolated environment, inside the runner, where the agent works during a run, including any containers the agent starts there. It holds only the credentials it is explicitly given, never the runner's own, so the agent can't write to the git host or the ticket tracker.
 _Avoid_: container, jail, VM
 
 **Agent session**:
