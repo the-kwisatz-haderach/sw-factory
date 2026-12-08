@@ -18,4 +18,12 @@ expect_status "the \`implement\` job keeps its id as its name (no \`name:\`)" 1 
 expect_status "the \`implement\` job has a \"Claim the ticket\" step" 0 \
   grep -qx '      - name: Claim the ticket' <<< "$job"
 
+# The cap itself is set once, in the workflow-level env, so the implement job
+# (which stops at it) and the decompose job (whose chaining reads it) can't
+# drift apart: a job-level copy would shadow it for that job alone.
+expect_output "DAILY_CAP is set once, at the workflow level" '  DAILY_CAP:' \
+  awk '/^ +DAILY_CAP:/ { print substr($0, 1, index($0, ":")) }' "$workflow"
+expect_status "the workflow-level DAILY_CAP is a whole number" 0 \
+  grep -qE '^  DAILY_CAP: [1-9][0-9]*$' "$workflow"
+
 finish

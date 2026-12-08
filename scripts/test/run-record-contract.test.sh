@@ -4,7 +4,7 @@
 # a missing one as `unknown` rather than fail, so a fact a workflow forgot to
 # pass would only show as a wrong record. This checks every fact run-record's
 # usage header lists for a mode and task is set where that step can read it:
-# in the step's or the job's env, written to $GITHUB_ENV by an earlier step
+# in the step's, the job's or the workflow's env, written to $GITHUB_ENV by an earlier step
 # or the task's entrypoint, or set by Actions itself.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -15,14 +15,18 @@ run_record="$root/scripts/run-record"
 job() { awk -v key="  $2:" '/^  [a-z-]+:$/ { in_job = ($0 == key) } in_job' "$root/.github/workflows/$1"; }
 # step <job-text> <name>: the step's lines, from its name to the next step.
 step() { awk -v key="      - name: $2" '$0 == key { on = 1; print; next } /^      - name: / { on = 0 } on' <<< "$1"; }
+# workflow_env <file>: the workflow-level `env:` block, which every job reads.
+workflow_env() { awk '/^[a-z]/ { on = ($0 == "env:") } on' "$root/.github/workflows/$1"; }
 facts() { sed -n "s/^#   $1 $2: //p" "$run_record" | tr ' ' '\n'; }
 
-# available <job-text> <step-text> <entrypoint> <var>: where the step reads it.
+# available <workflow-env> <job-text> <step-text> <entrypoint> <var>: where
+# the step reads it.
 available() {
-  local job="$1" step="$2" entrypoint="$3" var="$4"
+  local workflow="$1" job="$2" step="$3" entrypoint="$4" var="$5"
   case "$var" in GITHUB_*|RUNNER_TEMP) return 0 ;; esac
   grep -qE "^          $var:" <<< "$step" \
     || grep -qE "^      $var:" <<< "$job" \
+    || grep -qE "^  $var:" <<< "$workflow" \
     || grep -qF "echo \"$var=" <<< "$job" \
     || { [ -f "$entrypoint" ] && grep -qF "\`$var=" "$entrypoint"; }
 }
@@ -50,7 +54,7 @@ check() {
     missing=""
     [ "$mode" = trace ] && text="$trace" || text="$summary"
     while IFS= read -r var; do
-      available "$job_text" "$text" "$root/src/$task/main.ts" "$var" || missing="$missing $var"
+      available "$(workflow_env "$file")" "$job_text" "$text" "$root/src/$task/main.ts" "$var" || missing="$missing $var"
     done < <(facts "$mode" "$task")
     expect_output "$task: the $mode step can read every fact run-record lists for it" "" echo "${missing# }"
     expect_status "$task: run-record lists the $mode facts" 0 test -n "$(facts "$mode" "$task")"

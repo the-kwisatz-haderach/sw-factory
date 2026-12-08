@@ -75,3 +75,11 @@ _Avoid_: container, jail, VM
 **Agent session**:
 The part of a run where the agent works inside the sandbox, as opposed to the run's deterministic steps on the runner, which claim, push, post and label.
 _Avoid_: agent step, Claude step
+
+**Daily cap**:
+The most runs that may claim a ticket or a spec in one target repo in one UTC day, the same number for every target repo. Runs that claim nothing (explore runs, architecture scans, runs that find no work) don't count against it.
+_Avoid_: rate limit, run limit, quota
+
+**Backstop**:
+The once-a-day scheduled run, shortly after the daily cap resets, that picks up whatever no other trigger reached: Ready work left after the cap or a usage limit, PR heads without a review verdict, and tickets still Exploring.
+_Avoid_: cron, nightly run, sweeper

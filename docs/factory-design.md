@@ -18,7 +18,7 @@ flowchart TD
     ready -- "label event · 02:00 UTC backstop<br/>· chaining · rework dispatch" --> cap
 
     subgraph impl["Implementer run · 45 min"]
-        cap{"Under the daily cap<br/>of 4 runs?"}
+        cap{"Under the daily cap<br/>of 10 runs?"}
         claim["Pick oldest buildable agent:ready ticket<br/>claim: agent:in-progress"]
         work["Claude Code + factory plugin<br/>/factory:implementer<br/>classify, skills, ## Checks, factory:pr"]
         outcome{"Outcome file"}
@@ -348,7 +348,7 @@ Each triggered or chained run takes the ticket the **pick** chooses ([step 2](#2
 
 In order:
 
-1. **Daily cap:** if this repo has already had 4 implementer runs today (UTC), exit **before claiming**, with a job-summary note ([§10](#10-brakes)). A run counts once it has claimed a ticket (`scripts/implementer/runs-today`), so a run that finds nothing to do, hands back at pre-flight or stops at the cap costs nothing against it.
+1. **Daily cap:** if this repo has already had `DAILY_CAP` (10) implementer runs today (UTC), exit **before claiming**, with a job-summary note ([§10](#10-brakes)). A run counts once it has claimed a ticket (`scripts/implementer/runs-today`), so a run that finds nothing to do, hands back at pre-flight or stops at the cap costs nothing against it.
 2. **Pick** the ticket: a Building spec to finish comes first ([Finishing a spec](#finishing-a-spec)); else the oldest `agent:ready` ticket, pull requests ignored, that is either a plain ticket or a **sub-ticket** on its spec's **frontier** (`src/implementer/pick.ts`, from a snapshot of every open issue). A Ready sub-ticket is skipped unless its spec is Building (`agent:spec`, open, in the same repo) and it has no open blocker (`issue_dependencies_summary.blocked_by` is 0: any close of a blocker, not planned included, resolves it). Built as a plain ticket, it would land on the default branch out of order. Plain tickets and frontier sub-tickets are ordered together by age. If nothing is buildable, exit. The chain step and the entrypoint's dry run ask the same module, so they always agree. It runs on bare Node 24, before the factory's packages are installed.
    - **Readying:** every answer also lists a Building spec's open sub-tickets that have no `agent:` label at all, and the step labels them `agent:ready` (`GITHUB_TOKEN`, so no run starts) before it acts on the pick, which already counts them Ready. A sub-ticket in Needs human, Failed or any other `agent:` state is left alone. So adding `agent:spec` readies the spec's sub-tickets, and the same run can build one.
    - **Base and PR target:** a build names both. A plain ticket's are the default branch. A sub-ticket's are its spec's **integration branch** `agent/spec-<s>` (ADR 0002); the step sets `SPEC`, `BASE_BRANCH` and `PR_BASE`.
@@ -676,7 +676,7 @@ Decided in [#19](https://github.com/the-kwisatz-haderach/sw-factory/issues/19), 
 | Architecture scan | every other day, 03:00 UTC (`0 3 */2 * *`), plus a dispatch by hand; skipped while any architecture candidate is open; at most 2 candidates filed per scan; not counted in the daily cap |
 | Explore | on `agent:explore`, the 02:00 backstop and its own chaining; a batch of at most **5** Exploring tickets, oldest first; not counted in the daily cap |
 | Chaining | implementer: after `done` or `needs-human` only, and only if an `agent:ready` ticket or a spec to decompose remains and the cap isn't hit; decompose: the same, after filing (as `done`) or a hand-back (as `needs-human`); explore: after a run that posted its findings, while an `agent:explore` ticket remains, by a dispatch with `task: explore`; review: after merging a sub-PR into its integration branch, by a dispatch with no inputs; never after a failed, cancelled or usage-limited run |
-| Daily cap | **4 implementer runs per target repo per UTC day**, counting every kind of run that claimed a ticket or a spec (decompose runs included, by the implement job's claim step), explore runs aside, one constant (`DAILY_CAP`) in the reusable workflow; at the cap, exit before claiming |
+| Daily cap | **10 implementer runs per target repo per UTC day**, counting every kind of run that claimed a ticket or a spec (decompose runs included, by the implement job's claim step), explore runs aside, one setting (`DAILY_CAP`, in the workflow-level `env:` of the reusable workflow, so every target repo gets the same; `scripts/test/runs-today-contract.test.sh` keeps it the only one); at the cap, exit before claiming. It paces how fast a repo draws on the month's Actions minutes and the subscription; the minutes' hard stop, not the cap, is what rules out a bill. Raised from 4 once the factory was proven, when two weeks on the test target repo had used about 115 billed minutes ([#99](https://github.com/the-kwisatz-haderach/sw-factory/issues/99)) |
 | Rework cap | 2 automatic rounds, then `agent:needs-human` |
 | Timeouts | implementer job **45** min (Claude step 40); review job **15** min (Claude step 12); architecture scan job **20** min (agent step 18, session aborted at 17); explore job **20** min (agent step 18, session aborted at 17); decompose job **30** min (agent step 28, session aborted at 27); bookkeeping and follow-up jobs **5** min; no `--max-turns` |
 | Retry of `agent:failed` | **none automatic**; the owner re-adds `agent:ready` (`agent:explore` for an explore run, `agent:spec` for a decompose run) |
@@ -684,7 +684,7 @@ Decided in [#19](https://github.com/the-kwisatz-haderach/sw-factory/issues/19), 
 
 - The Claude step timeouts are shorter than the job timeouts, so the `if: always()` telemetry steps still run.
 - Worst case per ticket: (45 + 15) × 3 rounds = 180 min.
-- Expected volume: about 65–130 runs/month across private repos.
+- Expected volume: about 65–130 runs/month across private repos. The cap allows up to 300 claimed runs a month per repo; at the worst case of 60 min each, 2,000 minutes cover about 33, so a busy month ends at the minutes' hard stop, not the cap.
 
 **Usage limit: re-queue, not fail.**
 

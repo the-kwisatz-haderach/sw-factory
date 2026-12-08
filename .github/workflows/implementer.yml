@@ -65,6 +65,12 @@ on:
       LANGFUSE_SECRET_KEY:
         required: false
 
+env:
+  # The daily cap (§10): runs that claim a ticket or a spec per target repo
+  # per UTC day, every kind counted. The one place it is set: the implement
+  # job stops before claiming at it, and both jobs' chaining reads it.
+  DAILY_CAP: 10
+
 jobs:
   implement:
     # Four triggers (§7.1): an allowlisted human adds `agent:ready`, or `agent:spec`
@@ -143,8 +149,6 @@ jobs:
       # entrypoint (src/run-dirs.ts) and the implementer skill name both.
       RUN_DIR: .factory-run
       OUT_DIR: .factory-out
-      # Runs that claim a ticket per repo per UTC day, every kind counted (§10).
-      DAILY_CAP: 4
     steps:
       # The plugin comes from the exact commit of this running workflow, so the
       # instructions and the workflow can never skew. It is moved out of the
@@ -768,7 +772,6 @@ jobs:
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch || github.ref_name }}
       SPEC: ${{ needs.implement.outputs.spec }}
       RUNS_TODAY: ${{ needs.implement.outputs.runs_today }}
-      DAILY_CAP: 4
     steps:
       # The plugin comes from the exact commit of this running workflow, moved
       # out of the workspace so the target checkout can't see or load it.
