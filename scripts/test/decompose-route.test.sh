@@ -17,10 +17,13 @@ expect_status "and no file" 1 "$route" "$tmp/missing.txt"
 
 # The other side of the contract: the summary lines scripts/decompose/file
 # prints last, each the route of what it did. A fake gh answers each create.
+# It drains stdin only for a call that sends a body (`--input -`,
+# `--body-file -`): the others would wait on the test's own stdin, which
+# outside CI may never end.
 mkdir "$tmp/bin"
 cat > "$tmp/bin/gh" <<'SH'
 #!/usr/bin/env bash
-cat > /dev/null
+case " $* " in *" --input - "*|*" --body-file - "*) cat > /dev/null ;; esac
 if [ "$*" = "api -X POST repos/o/r/issues --input -" ]; then echo '{"id": 9001, "number": 41}'; fi
 SH
 chmod +x "$tmp/bin/gh"
