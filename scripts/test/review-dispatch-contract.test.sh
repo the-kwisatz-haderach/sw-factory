@@ -57,10 +57,12 @@ expect_status "merge acts on a pass" 0 \
 expect_status "rework acts on a fail" 0 \
   grep -qxF "    if: needs.post.outputs.verdict == 'fail'" <<< "$rework"
 # Merge, then close the sub-ticket, then dispatch: a refused merge fails the
-# step before the close and the dispatch.
-order="$(grep -noE 'pulls/\$PR_NUMBER/merge|gh issue close|/dispatches"' <<< "$merge" | cut -d: -f2 | tr '\n' ',')"
-expect_output "merge merges, then closes the sub-ticket, then dispatches" \
-  "pulls/\$PR_NUMBER/merge,gh issue close,/dispatches\"," echo "$order"
+# step before the close and the dispatch. scripts/review/merge-sub-pr merges
+# and then closes (its own test pins that, and its exit on a refusal), so the
+# job calls it, stops on its failure, and only then dispatches.
+order="$(grep -noE '"\$factory/scripts/review/merge-sub-pr"|exit 1|/dispatches"' <<< "$merge" | cut -d: -f2 | tr '\n' ',')"
+expect_output "merge merges and closes the sub-ticket, stops on a failure, then dispatches" \
+  "\"\$factory/scripts/review/merge-sub-pr\",exit 1,/dispatches\",exit 1," echo "$order"
 for dispatcher in backstop rework chain merge; do
   expect_status "the $dispatcher dispatch sends no \`task\`" 1 grep -qF 'inputs[task]' <<< "${!dispatcher}"
 done

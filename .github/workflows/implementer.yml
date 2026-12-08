@@ -321,6 +321,53 @@ jobs:
             | "$FACTORY/scripts/implementer/pr-to-continue")"
           echo "PR_NUMBER=$pr" >> "$GITHUB_ENV"
 
+      # A sub-PR whose head review already passed (`factory/review` is
+      # `success`) has nothing left for an agent to do: its merge was refused
+      # (a repo setting, say) and the owner re-queued the ticket once that
+      # was fixed. The run merges it the way review's merge job does
+      # (scripts/review/merge-skip decides, merge-sub-pr writes), runs no
+      # agent and chains. A refused merge again hands the ticket back, and
+      # the run still succeeds: the ticket is the owner's, not failed. Any
+      # other open PR (no verdict, a `failure`, or one merge-skip leaves to
+      # the owner) is continued by the agent as before. A status that can't
+      # be read fails the run rather than reading as "not passed".
+      - name: Merge a PR its review already passed
+        if: env.TICKET != '' && env.PR_NUMBER != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STUB_REF: ${{ github.workflow_ref }}
+        run: |
+          set -o pipefail
+          gh api "repos/$GH_REPO/pulls/$PR_NUMBER" > "$RUNNER_TEMP/pr.json"
+          gh api "repos/$GH_REPO/issues/$TICKET" > "$RUNNER_TEMP/ticket.json"
+          head_sha="$(jq -r .head.sha "$RUNNER_TEMP/pr.json")"
+          statuses="$(gh api "repos/$GH_REPO/commits/$head_sha/status?per_page=100")"
+          verdict="$("$FACTORY/scripts/review/ruled" <<< "$statuses")" || exit 0
+          [ "$verdict" = success ] || exit 0
+          reason="$("$FACTORY/scripts/review/merge-skip" pass "$head_sha" \
+            "$RUNNER_TEMP/pr.json" "$RUNNER_TEMP/ticket.json")"
+          if [ -n "$reason" ]; then
+            echo "PR #$PR_NUMBER passed review at its head, but isn't the factory's to merge: $reason The agent continues it." \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # No agent runs for this ticket, whatever the merge does.
+          echo "TICKET=" >> "$GITHUB_ENV"
+          merged=0
+          "$FACTORY/scripts/review/merge-sub-pr" "$RUNNER_TEMP/pr.json" "$TICKET" \
+            "$("$FACTORY/scripts/names" labels.inProgress)" | tee -a "$GITHUB_STEP_SUMMARY" || merged=$?
+          case "$merged" in
+            0) ;;
+            3) exit 0 ;;
+            *) echo "::error::PR #$PR_NUMBER passed review, but merging it broke (exit $merged)."; exit 1 ;;
+          esac
+          # Best-effort, as the chain step below: the ticket's work is merged.
+          if chained="$("$FACTORY/scripts/implementer/chain" "$("$FACTORY/scripts/names" routes.done)")"; then
+            echo "Chained: $chained" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::Merged PR #$PR_NUMBER, but couldn't chain (${chained:-a read broke}); the next backstop picks the queue up."
+          fi
+
       # A sub-ticket builds on its spec's integration branch, cut from the
       # default branch's tip the first time a run needs it and reused after
       # (scripts/implementer/integration-branch). A branch made with GITHUB_TOKEN
