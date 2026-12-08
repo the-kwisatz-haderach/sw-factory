@@ -25,8 +25,9 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --no-audit --no-fund
-      # For src/agent-session.test.ts's live test of what the bwrap sandbox
-      # shows the agent; with CI=true a missing bwrap fails it.
+      # For src/agent-session.test.ts's live tests of what the bwrap sandbox
+      # shows the agent, corepack's pnpm among it (#95); with CI=true a
+      # missing bwrap fails them.
       - run: scripts/setup-bwrap
       # And for its live test that no container the agent starts on the
       # sandbox's Docker daemon reaches the runner (ADR 0003).
