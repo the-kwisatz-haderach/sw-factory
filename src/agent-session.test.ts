@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { probeSandbox, sandboxHostEnv } from "./agent-session.ts";
 
 test("the session's process keeps only PATH, HOME, TMPDIR and LANG from the host", () => {
@@ -99,6 +100,33 @@ test("a privileged container the agent starts can't read the runner's home or a 
     assert.equal(lines.at(-1), "done");
   } finally {
     holder.kill();
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+// Live, and in CI only: it runs `corepack enable` on the host, adding pnpm and
+// yarn shims next to its node, as the implementer's sandbox setup does (#95).
+const corepackLive = process.env["CI"] === "true" ? live : { skip: "CI only: it enables corepack on the host" };
+
+test("a target that pins pnpm in packageManager runs that pnpm from the sandbox's PATH", corepackLive, async () => {
+  const repo = mkdtempSync(join(tmpdir(), "sandbox-corepack-"));
+  try {
+    execFileSync("git", ["init", "-q", repo]);
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "t", packageManager: "pnpm@9.15.0" }));
+    execFileSync("git", ["-C", repo, "add", "package.json"]);
+    execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "t"]);
+    execFileSync(fileURLToPath(new URL("../scripts/setup-corepack", import.meta.url)), [join(repo, "package.json")]);
+    // No COREPACK_* variable reaches the sandbox, so the shim downloads the
+    // pinned pnpm into the private home, with no TTY to answer a prompt.
+    const { stdout, exitCode } = await probeSandbox({
+      sandbox: "bwrap",
+      repoDir: repo,
+      env: {},
+      command: "command -v pnpm; pnpm --version",
+    });
+    assert.equal(exitCode, 0, stdout);
+    assert.deepEqual(stdout.trim().split("\n"), [join(dirname(process.execPath), "pnpm"), "9.15.0"]);
+  } finally {
     rmSync(repo, { recursive: true, force: true });
   }
 });
