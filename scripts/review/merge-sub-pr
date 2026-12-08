@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Usage: GH_TOKEN=<token> GH_REPO=<owner/repo> RUN_URL=<url>
+#        merge-sub-pr <pr.json> <ticket> <held-label>
+# Merges a sub-PR whose review passed into its spec's integration branch and
+# closes its sub-ticket (ADR 0002), for the two places that do: review's
+# merge job, after the pass, and the implementer, when a re-queued ticket's
+# open PR already passed at its head. merge-skip decides that the PR is one
+# to merge; this only writes. <pr.json> is the PR as GET
+# repos/<r>/pulls/<n> returns it, <held-label> the label the ticket holds
+# now (`agent:in-review` after a review, `agent:in-progress` after a claim).
+#
+# The merge is a merge commit at the PR's head SHA, so a later push can't
+# merge unreviewed. On a merge, the ticket is closed with a comment linking
+# the merge commit, and loses <held-label>. On a refused merge (a conflict,
+# a moved head, or a repo setting such as merge commits not allowed), the
+# ticket goes from <held-label> to needs-human, with a comment saying how to
+# get the PR merged. Prints one line for the job summary either way.
+# Exits 0 on a merge, 3 on a refused one, 2 on a <pr.json> that isn't a PR,
+# before any write, and 1 at a later write GitHub refuses. Dispatching the
+# next run is the caller's.
+set -euo pipefail
+pr="${1:-}" ticket="${2:-}" held="${3:-}"
+here="$(cd "$(dirname "$0")" && pwd)"
+if [ -z "$pr" ] || [ -z "$ticket" ] || [ -z "$held" ] \
+  || ! fields="$(jq -re '[.number, .head.sha, .head.ref, .base.ref]
+      | if (.[0] | type) == "number" and (.[1:] | all(type == "string")) then @tsv else error("not a PR") end' \
+      "$pr" 2> /dev/null)"; then
+  echo "usage: merge-sub-pr <pr.json> <ticket> <held-label>" >&2
+  exit 2
+fi
+IFS=$'\t' read -r number head_sha head base <<< "$fields"
+
+if ! merged="$(gh api -X PUT "repos/$GH_REPO/pulls/$number/merge" \
+    -f merge_method=merge -f sha="$head_sha" --jq .sha)"; then
+  gh issue comment "$ticket" --body-file - > /dev/null <<EOF
+The automated review passed PR #$number, but merging it into \`$base\` was refused, so the ticket comes back to you. The tickets it blocks wait until it is closed.
+
+- If the PR conflicts with \`$base\`, merge \`$base\` into \`$head\` and push: the new head gets its own review, which merges the PR when it passes.
+- If a repository setting refused it (merge commits must be allowed, and no branch rule may block the factory's merge), fix the setting and re-add \`$("$here/../names" labels.ready)\`: the factory merges the PR its review passed, with no new agent run.
+- Or merge the PR into \`$base\` yourself and close the ticket.
+
+Run: $RUN_URL
+EOF
+  gh issue edit "$ticket" --remove-label "$held" --add-label "$("$here/../names" labels.needsHuman)" > /dev/null
+  echo "Merging PR #$number into \`$base\` was refused; ticket #$ticket handed to a human."
+  exit 3
+fi
+
+gh issue close "$ticket" --reason completed --comment "$(cat <<EOF
+The automated review passed PR #$number, so the factory merged it into \`$base\` as ${GITHUB_SERVER_URL:-https://github.com}/$GH_REPO/commit/$merged and closed this sub-ticket (ADR 0002).
+
+Run: $RUN_URL
+EOF
+)" > /dev/null
+gh issue edit "$ticket" --remove-label "$held" > /dev/null
+echo "Merged PR #$number into \`$base\` ($merged) and closed #$ticket."

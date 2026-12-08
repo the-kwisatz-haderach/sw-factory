@@ -64,6 +64,10 @@ writes_by_design() {
     # A thin wrapper: src/implementer/pick-main.ts and should-chain decide
     # whether to chain, chain makes the one dispatch, for both chain steps.
     scripts/implementer/chain) ;;
+    # A thin wrapper: merge-skip decides that a sub-PR is merged, this merges
+    # it and moves its ticket, the same way for review's merge job and the
+    # implementer's merge of a re-queued PR that already passed.
+    scripts/review/merge-sub-pr) ;;
     # The implementer's integration branch: its one write is the branch,
     # made only when a read finds none.
     scripts/implementer/integration-branch) ;;

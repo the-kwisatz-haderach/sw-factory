@@ -644,30 +644,15 @@ jobs:
           reason="$("$factory/scripts/review/merge-skip" "$VERDICT" "$HEAD_SHA" \
             "$RUNNER_TEMP/pr.json" "$RUNNER_TEMP/ticket.json")"
           [ -z "$reason" ] || end_with "$reason"
-          base="$(jq -r .base.ref "$RUNNER_TEMP/pr.json")"
-
-          if ! merged="$(gh api -X PUT "repos/$GH_REPO/pulls/$PR_NUMBER/merge" \
-              -f merge_method=merge -f sha="$HEAD_SHA" --jq .sha)"; then
-            gh issue comment "$TICKET" --body-file - <<EOF
-          The automated review passed PR #$PR_NUMBER, but merging it into \`$base\` was refused (a conflict, or the PR changed), so the ticket comes back to you. The tickets it blocks wait until it is closed.
-
-          Merge the PR into \`$base\` and close the ticket, or re-add \`$("$factory/scripts/names" labels.ready)\` for a fresh attempt.
-
-          Run: $RUN_URL
-          EOF
-            gh issue edit "$TICKET" --remove-label "$in_review" --add-label "$("$factory/scripts/names" labels.needsHuman)"
-            echo "::error::Merging PR #$PR_NUMBER into $base was refused; ticket #$TICKET handed to a human."
+          # A refused merge hands the ticket back and fails the run
+          # (scripts/review/merge-sub-pr exits 3); nothing is dispatched.
+          merged=0
+          "$factory/scripts/review/merge-sub-pr" "$RUNNER_TEMP/pr.json" "$TICKET" "$in_review" \
+            | tee -a "$GITHUB_STEP_SUMMARY" || merged=$?
+          if [ "$merged" -ne 0 ]; then
+            echo "::error::PR #$PR_NUMBER wasn't merged into its spec's integration branch (exit $merged)."
             exit 1
           fi
-
-          body="$(cat <<EOF
-          The automated review passed PR #$PR_NUMBER, so the factory merged it into \`$base\` as $GITHUB_SERVER_URL/$GH_REPO/commit/$merged and closed this sub-ticket (ADR 0002).
-
-          Run: $RUN_URL
-          EOF
-          )"
-          gh issue close "$TICKET" --reason completed --comment "$body"
-          gh issue edit "$TICKET" --remove-label "$in_review"
 
           # STUB_REF is "<owner>/<repo>/.github/workflows/<file>@<ref>".
           stub="${STUB_REF%%@*}"
@@ -678,8 +663,7 @@ jobs:
             echo "::error::Merged PR #$PR_NUMBER and closed #$TICKET, but could not dispatch the next run; it waits for the daily backstop."
             exit 1
           fi
-          echo "Merged PR #$PR_NUMBER into \`$base\` ($merged), closed #$TICKET and dispatched \`$stub\`." \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "Dispatched \`$stub\`." | tee -a "$GITHUB_STEP_SUMMARY"
 
   # An agent PR closed without merging hands its ticket back to the owner (§5
   # Ticket ↔ PR, §13 item 13): `agent:in-review` → `agent:needs-human`, with a
