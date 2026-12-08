@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Usage: setup-corepack <package.json>
+# Puts a pnpm or yarn target's package manager on the implementer sandbox's
+# PATH (#95): when the target's package.json declares a `packageManager`,
+# runs `corepack enable`, whose pnpm and yarn shims land next to `node`, a
+# dir already on PATH (factory-design.md §4). Without the field, or without
+# a package.json it can read, nothing changes. Node 24 ships corepack;
+# Node 25 doesn't.
+set -euo pipefail
+package_manager="$(jq -r '.packageManager | strings' "$1" 2> /dev/null || true)"
+
+if [ -n "$package_manager" ]; then
+  corepack enable
+  echo "corepack enabled for $package_manager."
+fi

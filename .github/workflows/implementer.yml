@@ -349,12 +349,17 @@ jobs:
 
       # The sandbox's toolchain, outside the agent: scripts/setup-sandbox (the
       # entrypoint's packages, the Claude Code CLI and Bubblewrap), on the
-      # Node the pick set up. Before factory-setup, so the target's own
-      # toolchain comes first on PATH, which the sandbox inherits; the
-      # entrypoint runs on FACTORY_NODE by its path whatever factory-setup adds.
+      # Node the pick set up, then corepack's pnpm and yarn shims for a target
+      # whose package.json declares a packageManager (scripts/setup-corepack),
+      # since its `## Checks` may call them. Before factory-setup, so the
+      # target's own toolchain comes first on PATH, which the sandbox
+      # inherits; the entrypoint runs on FACTORY_NODE by its path whatever
+      # factory-setup adds.
       - name: Set up the sandbox
         if: env.TICKET != ''
-        run: '"$FACTORY/scripts/setup-sandbox" "$FACTORY"'
+        run: |
+          "$FACTORY/scripts/setup-sandbox" "$FACTORY"
+          "$FACTORY/scripts/setup-corepack" package.json
 
       # The sandbox gets the toolchain only through PATH: what factory-setup
       # installs outside the home dir and puts on PATH reaches the agent's
