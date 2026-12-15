@@ -41,6 +41,7 @@ attrs() { record trace "$1" > /dev/null; jq -c "${2:-.}" "$work/temp/trace-attrs
 
 artifact="- **Transcript:** [implementer-transcript-1](https://example.test/artifacts/9), kept 14 days; the factory's \`scripts/run-report owner/target 4242\` digests it"
 implementer=(GH_REPO=owner/target GITHUB_RUN_ID=4242 GITHUB_RUN_ATTEMPT=1
+  GITHUB_EVENT_NAME=issues 'GITHUB_TRIGGERING_ACTOR=alice'
   RUN_URL=https://example.test/owner/target/actions/runs/4242
   FACTORY_SHA=0123456789abcdef0123456789abcdef01234567 BASE_SHA=HEAD
   JOB_STATUS=success USAGE_LIMITED= TICKET=12 RUNS_TODAY=1 DAILY_CAP=4
@@ -136,6 +137,7 @@ expect_output "implementer summary: an unreadable count of today's runs" \
   "- **Runs today:** unknown of 4, this one included" line "Runs today" summary implementer
 
 review=(GH_REPO=owner/target GITHUB_RUN_ID=5151 GITHUB_RUN_ATTEMPT=2
+  GITHUB_EVENT_NAME=workflow_dispatch 'GITHUB_TRIGGERING_ACTOR=github-actions[bot]'
   RUN_URL=https://example.test/owner/target/actions/runs/5151 ALLOWLIST=alice
   FACTORY_SHA=0123456789abcdef0123456789abcdef01234567 BASE_TIP=HEAD
   JOB_STATUS=success USAGE_LIMITED= TICKET=12 PR_NUMBER=13 HEAD_SHA=feedc0de
@@ -175,6 +177,7 @@ expect_output "review summary: the usage limit" \
   "- **Outcome:** usage limit hit; \`factory/review\` set to \`error\`, not a verdict" line Outcome summary review
 
 scan=(GH_REPO=owner/target GITHUB_RUN_ID=6161 GITHUB_RUN_ATTEMPT=1
+  GITHUB_EVENT_NAME=schedule 'GITHUB_TRIGGERING_ACTOR=alice'
   RUN_URL=https://example.test/owner/target/actions/runs/6161
   FACTORY_SHA=0123456789abcdef0123456789abcdef01234567 SCAN_SHA=HEAD DEFAULT_BRANCH=main
   JOB_STATUS=success USAGE_LIMITED= FILE_OUTCOME=success
@@ -209,6 +212,7 @@ expect_output "scan summary: the usage limit" \
   line Outcome summary architecture-scan
 
 explore=(GH_REPO=owner/target GITHUB_RUN_ID=7171 GITHUB_RUN_ATTEMPT=1
+  GITHUB_EVENT_NAME=issues 'GITHUB_TRIGGERING_ACTOR=alice'
   RUN_URL=https://example.test/owner/target/actions/runs/7171
   FACTORY_SHA=0123456789abcdef0123456789abcdef01234567 EXPLORE_SHA=HEAD DEFAULT_BRANCH=main
   JOB_STATUS=success USAGE_LIMITED= APPLY_OUTCOME=success HAND_BACK_OUTCOME=skipped "TICKETS=5 6"
@@ -280,7 +284,7 @@ OUTCOME_JSON='' FILED='' LANGFUSE_LINE=''
 FACTS=("${implementer[@]}" ROUTE=done PR_URL=https://example.test/owner/target/pull/13)
 TRANSCRIPT='[{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Skill", "input": {"skill": "local-thing"}}]}}]'
 expect_output "implementer trace: a clean done, its PR and the skills from the transcript" \
-  '{"task":"implementer","repo":"owner/target","ticket":"12","tickets":"","pr":"13","run_id":"4242","run_attempt":"1","run_url":"'"$url"'/4242","round":"0","outcome":"done","verdict":"","skills":["`local-thing`: neither a target repo skill nor a factory skill"]}' \
+  '{"task":"implementer","repo":"owner/target","ticket":"12","tickets":"","pr":"13","run_id":"4242","run_attempt":"1","run_url":"'"$url"'/4242","user":"alice","round":"0","outcome":"done","verdict":"","skills":["`local-thing`: neither a target repo skill nor a factory skill"]}' \
   attrs implementer
 TRANSCRIPT=''
 expect_output "implementer trace: the Langfuse line, for the summary" \
@@ -291,7 +295,7 @@ expect_output "implementer trace: the summary prints that line" \
   last_line again summary implementer
 FACTS=("${implementer[@]}" ROUTE=checks-changed PR_NUMBER=13 ROUND=2)
 expect_output "implementer trace: a continued PR in a rework round, scored needs-human" \
-  '{"task":"implementer","repo":"owner/target","ticket":"12","tickets":"","pr":"13","run_id":"4242","run_attempt":"1","run_url":"'"$url"'/4242","round":"2","outcome":"needs-human","verdict":"","skills":[]}' \
+  '{"task":"implementer","repo":"owner/target","ticket":"12","tickets":"","pr":"13","run_id":"4242","run_attempt":"1","run_url":"'"$url"'/4242","user":"alice","round":"2","outcome":"needs-human","verdict":"","skills":[]}' \
   attrs implementer
 FACTS=("${implementer[@]}" ROUTE=merge-conflict)
 expect_output "implementer trace: a finishing run's merge conflict is needs-human" '"needs-human"' \
@@ -307,7 +311,7 @@ run_record="$tmp/unscored/scripts/run-record" \
   attrs implementer .outcome
 FACTS=("${implementer[@]}" JOB_STATUS=cancelled)
 expect_output "implementer trace: a broken run, no PR" \
-  '{"task":"implementer","repo":"owner/target","ticket":"12","tickets":"","pr":"","run_id":"4242","run_attempt":"1","run_url":"'"$url"'/4242","round":"0","outcome":"failed","verdict":"","skills":[]}' \
+  '{"task":"implementer","repo":"owner/target","ticket":"12","tickets":"","pr":"","run_id":"4242","run_attempt":"1","run_url":"'"$url"'/4242","user":"alice","round":"0","outcome":"failed","verdict":"","skills":[]}' \
   attrs implementer
 FACTS=("${implementer[@]}" USAGE_LIMITED=true JOB_STATUS=failure)
 expect_output "implementer trace: the usage limit" '"usage-limited"' \
@@ -326,7 +330,7 @@ JSON
 FACTS=("${review[@]}")
 OUTCOME_JSON='{"outcome": "fail", "reason": "breaks the build"}'
 expect_output "review trace: a fail verdict, in round 1" \
-  '{"task":"review","repo":"owner/target","ticket":"12","tickets":"","pr":"13","run_id":"5151","run_attempt":"2","run_url":"'"$url"'/5151","round":"1","outcome":"done","verdict":"fail","skills":[]}' \
+  '{"task":"review","repo":"owner/target","ticket":"12","tickets":"","pr":"13","run_id":"5151","run_attempt":"2","run_url":"'"$url"'/5151","user":"github-actions[bot]","round":"1","outcome":"done","verdict":"fail","skills":[]}' \
   attrs review
 OUTCOME_JSON='{"outcome": "pass"}'
 expect_output "review trace: a pass" '"done pass"' attrs review '"\(.outcome) \(.verdict)"'
@@ -348,7 +352,7 @@ expect_output "review trace: the usage limit has no verdict" '"usage-limited "' 
 OUTCOME_JSON='' FILED='Filed 1 architecture candidate.'
 FACTS=("${scan[@]}")
 expect_output "scan trace: filed is done, with no ticket, PR or round" \
-  '{"task":"architecture-scan","repo":"owner/target","ticket":"","tickets":"","pr":"","run_id":"6161","run_attempt":"1","run_url":"'"$url"'/6161","round":"","outcome":"done","verdict":"","skills":[]}' \
+  '{"task":"architecture-scan","repo":"owner/target","ticket":"","tickets":"","pr":"","run_id":"6161","run_attempt":"1","run_url":"'"$url"'/6161","user":"","round":"","outcome":"done","verdict":"","skills":[]}' \
   attrs architecture-scan
 FACTS=("${scan[@]}" JOB_STATUS=cancelled)
 expect_output "scan trace: filed, then cancelled, is done: the candidates are filed" '"done"' \
@@ -356,11 +360,15 @@ expect_output "scan trace: filed, then cancelled, is done: the candidates are fi
 FILED=''
 FACTS=("${scan[@]}" JOB_STATUS=failure FILE_OUTCOME=skipped)
 expect_output "scan trace: a broken scan" '"failed"' attrs architecture-scan .outcome
+# GitHub puts a scheduled run down to whoever last edited the cron, so only a
+# run someone started has a user.
+FACTS=("${scan[@]}" GITHUB_EVENT_NAME=workflow_dispatch)
+expect_output "scan trace: a run by hand has its user" '"alice"' attrs architecture-scan .user
 
 APPLIED='Posted 2 findings: 1 to Ready, 1 to Needs human.'
 FACTS=("${explore[@]}")
 expect_output "explore trace: posted is done, in no session, with the batch's tickets" \
-  '{"task":"explore","repo":"owner/target","ticket":"","tickets":"5 6","pr":"","run_id":"7171","run_attempt":"1","run_url":"'"$url"'/7171","round":"","outcome":"done","verdict":"","skills":[]}' \
+  '{"task":"explore","repo":"owner/target","ticket":"","tickets":"5 6","pr":"","run_id":"7171","run_attempt":"1","run_url":"'"$url"'/7171","user":"alice","round":"","outcome":"done","verdict":"","skills":[]}' \
   attrs explore
 APPLIED=''
 FACTS=("${explore[@]}" JOB_STATUS=failure APPLY_OUTCOME=skipped)
@@ -374,6 +382,7 @@ HANDED_BACK=''
 
 # Decompose: what its filing step wrote, in a file of its own.
 decompose=(GH_REPO=owner/target GITHUB_RUN_ID=8181 GITHUB_RUN_ATTEMPT=1
+  GITHUB_EVENT_NAME=issues 'GITHUB_TRIGGERING_ACTOR=alice'
   RUN_URL=https://example.test/owner/target/actions/runs/8181
   FACTORY_SHA=0123456789abcdef0123456789abcdef01234567 DECOMPOSE_SHA=HEAD DEFAULT_BRANCH=main
   JOB_STATUS=success USAGE_LIMITED= FILE_OUTCOME=success SPEC=40 RUNS_TODAY=1 DAILY_CAP=4
@@ -416,7 +425,7 @@ expect_output "decompose summary: an unrecorded spec" "- **Spec:** unknown" line
 DECOMPOSED='Filed 3 sub-tickets of #40: #41, #42, #43.'
 FACTS=("${decompose[@]}")
 expect_output "decompose trace: filed is done, in the spec's session" \
-  '{"task":"decompose","repo":"owner/target","ticket":"40","tickets":"","pr":"","run_id":"8181","run_attempt":"1","run_url":"'"$url"'/8181","round":"","outcome":"done","verdict":"","skills":[]}' \
+  '{"task":"decompose","repo":"owner/target","ticket":"40","tickets":"","pr":"","run_id":"8181","run_attempt":"1","run_url":"'"$url"'/8181","user":"alice","round":"","outcome":"done","verdict":"","skills":[]}' \
   attrs decompose
 DECOMPOSED='Handed spec #40 back to Needs human; filed nothing.'
 expect_output "decompose trace: a hand-back is needs-human" '"needs-human"' attrs decompose .outcome

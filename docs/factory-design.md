@@ -715,6 +715,7 @@ Decided in [#16](https://github.com/the-kwisatz-haderach/sw-factory/issues/16).
     - The trace goes to Langfuse's OTLP endpoint (`/api/public/otel/v1/traces`, OTLP/JSON, split into requests of at most 4 MB), the scores to `/api/public/scores`. The legacy batch ingestion API #16 assumed was sunset on Langfuse Cloud on 2026-11-16. This is not the rejected native OTel: the factory builds the spans itself, so the session stays the ticket.
     - The trace id is the Actions run id and attempt, so a re-upload overwrites rather than duplicates.
   - **Session:** `<repo>#<ticket>`, so a ticket's implementer, review and rework runs read as one story. A review whose PR names no ticket is traced without a session, and so are a scan and an explore run, whose batch is several tickets.
+  - **User:** the GitHub login that started the run (`github.triggering_actor`), on every span, so Langfuse's Users view and cost per user work. A chained, dispatched or rework run's user is the bot that started it, not the owner who queued the ticket. A scheduled run has none: GitHub puts those down to whoever last edited the cron.
   - **Attributes:**
     - target repo
     - task (`implementer` / `review` / `architecture-scan` / `explore`)

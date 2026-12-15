@@ -13,10 +13,12 @@
 #   review, the review verdict.
 # A unit is a trace, an observation or a score (Langfuse's billing).
 # <execution-file> is claude-code-action's: a JSON array of SDK messages.
-# <attrs.json>: {repo, task, ticket, tickets, pr, run_id, run_attempt, run_url, round,
+# <attrs.json>: {repo, task, ticket, tickets, pr, run_id, run_attempt, run_url, user, round,
 # skills: [lines], outcome, verdict}, all strings bar skills; empty for
-# unknown. The trace id is the run id and attempt in hex, so a re-upload
-# overwrites rather than duplicates.
+# unknown. The user goes on every span, since Langfuse filters and totals cost
+# by user per observation; with none, the trace has no user. The trace id is
+# the run id and attempt in hex, so a re-upload overwrites rather than
+# duplicates.
 # Exits 1 when the transcript is missing or holds no turn, 2 on attributes
 # the workflow should never pass.
 set -euo pipefail
@@ -138,8 +140,10 @@ jq -c --slurpfile attrs "$attrs" '
       + if $r.is_error == true then {status: {code: 2}} else {} end
     ] as $tools
 
+  | (if ($a.user // "") != "" then [attr("langfuse.user.id"; $a.user)] else [] end) as $user
+
   # Greedy packing: each request at most 4 MB with its envelope.
-  | (reduce ([$root] + $generations + $tools)[] as $s ([];
+  | (reduce (([$root] + $generations + $tools)[] | .attributes += $user) as $s ([];
        ($s | tojson | utf8bytelength) as $size
        | if length > 0 and .[-1].size + $size <= 3990000
          then .[-1].spans += [$s] | .[-1].size += $size
