@@ -12,6 +12,7 @@ trace=000000000000000ab4dea1a500000001
 cat > "$tmp/attrs.json" <<'JSON'
 {"repo": "o/r", "task": "implementer", "ticket": "12", "pr": "34",
  "run_id": "45984162213", "run_attempt": "1", "run_url": "https://github.com/o/r/actions/runs/45984162213",
+ "user": "alice",
  "round": "1", "skills": ["`tdd`: factory (`factory:tdd` at 0123456)"], "outcome": "done", "verdict": ""}
 JSON
 jq '.task = "review" | .outcome = "done" | .verdict = "fail"' "$tmp/attrs.json" > "$tmp/review-attrs.json"
@@ -79,6 +80,13 @@ expect_output "one trace: the run, a generation per turn, a span per tool call, 
 
 expect_output "every span is in the run's trace" "$trace" \
   bash -c "$(declare -f spans); spans '$tmp/out.ndjson' | jq -r .traceId | sort -u"
+
+# Langfuse filters and totals by user per observation, not per trace.
+expect_output "every span carries the user" "8 alice" \
+  bash -c "$(declare -f spans attr); spans '$tmp/out.ndjson' | attr langfuse.user.id | sort | uniq -c | awk '{print \$1, \$2}'"
+jq '.user = ""' "$tmp/attrs.json" > "$tmp/no-user-attrs.json"
+"$payloads" "$tmp/run.json" "$tmp/no-user-attrs.json" > "$tmp/no-user.ndjson"
+expect_status "a run no one started has no user attribute" 1 grep -q 'langfuse.user.id' "$tmp/no-user.ndjson"
 
 expect_output "the root carries the session and the run's attributes" \
   "o/r#12

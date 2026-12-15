@@ -20,11 +20,11 @@
 # `unknown`, so a run that broke early still gets its record. The contract
 # test (scripts/test/run-record-contract.test.sh) checks each workflow sets
 # the ones its task needs, listed here one line per mode and task:
-#   trace implementer: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUN_URL FACTORY_SHA EXECUTION_FILE OUT_DIR JOB_STATUS USAGE_LIMITED TICKET ROUTE PR_URL PR_NUMBER ROUND BASE_SHA
-#   trace review: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUN_URL FACTORY_SHA EXECUTION_FILE OUT_DIR JOB_STATUS USAGE_LIMITED TICKET PR_NUMBER BASE_TIP GH_TOKEN ALLOWLIST
-#   trace architecture-scan: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUN_URL FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED FILE_OUTCOME SCAN_SHA
-#   trace explore: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUN_URL FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED APPLY_OUTCOME HAND_BACK_OUTCOME TICKETS EXPLORE_SHA
-#   trace decompose: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT RUN_URL FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED FILE_OUTCOME SPEC DECOMPOSE_SHA
+#   trace implementer: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_EVENT_NAME GITHUB_TRIGGERING_ACTOR RUN_URL FACTORY_SHA EXECUTION_FILE OUT_DIR JOB_STATUS USAGE_LIMITED TICKET ROUTE PR_URL PR_NUMBER ROUND BASE_SHA
+#   trace review: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_EVENT_NAME GITHUB_TRIGGERING_ACTOR RUN_URL FACTORY_SHA EXECUTION_FILE OUT_DIR JOB_STATUS USAGE_LIMITED TICKET PR_NUMBER BASE_TIP GH_TOKEN ALLOWLIST
+#   trace architecture-scan: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_EVENT_NAME GITHUB_TRIGGERING_ACTOR RUN_URL FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED FILE_OUTCOME SCAN_SHA
+#   trace explore: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_EVENT_NAME GITHUB_TRIGGERING_ACTOR RUN_URL FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED APPLY_OUTCOME HAND_BACK_OUTCOME TICKETS EXPLORE_SHA
+#   trace decompose: RUNNER_TEMP GH_REPO GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_EVENT_NAME GITHUB_TRIGGERING_ACTOR RUN_URL FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED FILE_OUTCOME SPEC DECOMPOSE_SHA
 #   summary implementer: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE OUT_DIR JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL TICKET ROUTE PR_URL PR_NUMBER ROUND RUNS_TODAY DAILY_CAP CHAINED BASE_SHA QUEUE_LABEL
 #   summary review: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE OUT_DIR JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL TICKET PR_NUMBER HEAD_SHA BASE_TIP
 #   summary architecture-scan: RUNNER_TEMP GH_REPO GITHUB_RUN_ID FACTORY_SHA EXECUTION_FILE JOB_STATUS USAGE_LIMITED ARTIFACT_NAME ARTIFACT_URL FILE_OUTCOME SCAN_SHA DEFAULT_BRANCH
@@ -190,6 +190,13 @@ review_round() {
   rm -rf "$dir"
 }
 
+# The trace's user: the GitHub login that started the run, a bot's for a
+# chained or dispatched one. None for a scheduled run, which GitHub puts down
+# to whoever last edited the cron.
+user() {
+  [ "${GITHUB_EVENT_NAME:-}" = "schedule" ] || echo "${GITHUB_TRIGGERING_ACTOR:-}"
+}
+
 trace() {
   local outcome verdict ticket="" tickets="" pr="" round="" skills="$temp/run-record-skills.txt"
   read -r outcome verdict <<< "$(score)" || true
@@ -211,9 +218,9 @@ trace() {
   jq -n --rawfile skills "$skills" \
     --arg task "$task" --arg repo "${GH_REPO:-}" --arg ticket "$ticket" --arg tickets "$tickets" --arg pr "$pr" \
     --arg run_id "${GITHUB_RUN_ID:-}" --arg run_attempt "${GITHUB_RUN_ATTEMPT:-}" --arg run_url "${RUN_URL:-}" \
-    --arg round "$round" --arg outcome "$outcome" --arg verdict "${verdict:-}" \
+    --arg user "$(user)" --arg round "$round" --arg outcome "$outcome" --arg verdict "${verdict:-}" \
     '{task: $task, repo: $repo, ticket: $ticket, tickets: $tickets, pr: $pr, run_id: $run_id,
-      run_attempt: $run_attempt, run_url: $run_url, round: $round, outcome: $outcome,
+      run_attempt: $run_attempt, run_url: $run_url, user: $user, round: $round, outcome: $outcome,
       verdict: $verdict, skills: ($skills | split("\n") | map(select(. != "")))}' > "$temp/trace-attrs.json"
   "$here/langfuse/upload" "$execution" "$temp/trace-attrs.json" > "$langfuse_line" || true
 }
